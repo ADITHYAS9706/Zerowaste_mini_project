@@ -1,6 +1,5 @@
-.env
-/backend/.env
-venv/
-venv_old/
-__pycache__/
-*.py[cod]
+node_modules/
+frontend/node_modules/
+backend/.venv/
+backend/__pycache__/
+backend/.env
