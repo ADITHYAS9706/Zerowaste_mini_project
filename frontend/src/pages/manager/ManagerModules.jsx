@@ -453,11 +453,13 @@ export function StaffManagement({ stores = [] }) {
   const [staff, setStaff] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
+  const [createdStaff, setCreatedStaff] = useState(null);
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
-  const [values, setValues] = useState({ full_name: "", email: "", password: "", store_id: stores[0]?.store_id || "" });
+  const [values, setValues] = useState({ full_name: "", email: "", phone: "", password: "" });
   const notice = useMessage();
+  const assignedStore = stores[0] || null;
 
   async function load() {
     setLoading(true);
@@ -469,20 +471,27 @@ export function StaffManagement({ stores = [] }) {
     finally { setLoading(false); }
   }
   useEffect(() => { load(); }, []);
-  useEffect(() => { if (!values.store_id && stores[0]) setValues((current) => ({ ...current, store_id: stores[0].store_id })); }, [stores]);
-
   async function submit(event) {
     event.preventDefault();
     setSaving(true);
     notice.clear();
     try {
-      await createStaff(values);
-      setShowForm(false);
-      setValues((current) => ({ ...current, full_name: "", email: "", password: "" }));
+      const response = await createStaff({
+        full_name: values.full_name.trim(),
+        email: values.email.trim(),
+        phone: values.phone.trim(),
+        password: values.password,
+      });
+      setCreatedStaff(response.data);
+      setValues({ full_name: "", email: "", phone: "", password: "" });
       await load();
-      notice.setMessage("Staff account created and assigned to the selected store.");
     } catch (error) { notice.setError(errorText(error)); }
     finally { setSaving(false); }
+  }
+  function closeCreatePage() {
+    setShowForm(false);
+    setCreatedStaff(null);
+    notice.clear();
   }
   async function toggle(member) {
     setSaving(true);
@@ -499,7 +508,7 @@ export function StaffManagement({ stores = [] }) {
   const unassignedCount = staff.filter((member) => !member.store_id).length;
   const query = search.trim().toLowerCase();
   const visibleStaff = staff.filter((member) => {
-    const searchable = [member.full_name, member.email, member.user_id, member.role, member.store_id,
+    const searchable = [member.full_name, member.email, member.phone, member.user_id, member.role, member.store_id,
       stores.find((store) => String(store.store_id) === String(member.store_id))?.store_name].join(" ").toLowerCase();
     const matchesSearch = !query || searchable.includes(query);
     const matchesStatus = filter === "all" || (filter === "active" ? member.is_active : !member.is_active);
@@ -507,39 +516,66 @@ export function StaffManagement({ stores = [] }) {
   });
 
   return <div className="mm-page">
-    <PageHeading title="Staff management" description="Create staff login accounts, assign each person to a store and manage their active status." icon={Users} action={<div className="mm-heading-actions"><button className="mm-button light" type="button" onClick={load} disabled={loading}><RefreshCw size={15} /> Refresh</button><button className="mm-button primary" type="button" onClick={() => setShowForm((open) => !open)}><Plus size={16} /> Add staff member</button></div>} />
+    <PageHeading title="Staff management" description="Create staff login accounts for your store and manage team access." icon={Users} action={!showForm && <div className="mm-heading-actions"><button className="mm-button light" type="button" onClick={load} disabled={loading}><RefreshCw size={15} /> Refresh</button><button className="mm-button primary" type="button" onClick={() => { setCreatedStaff(null); setShowForm(true); }}><Plus size={16} /> Add staff member</button></div>} />
     <Notice {...notice} onDismiss={notice.clear} />
+    {showForm ? (
+      <section className="mm-panel mm-form-panel">
+        {createdStaff ? (
+          <>
+            <div className="mm-panel-heading"><div><h3>Staff account created</h3><p>Share the staff login email and initial password with the new team member securely.</p></div></div>
+            <div className="mm-stat-grid">
+              <StatCard label="Staff name" value={createdStaff.full_name} note="Staff account" icon={Users} />
+              <StatCard label="Email" value={createdStaff.email} note="Use this email to log in" icon={Users} />
+              <StatCard label="Phone number" value={createdStaff.phone} note="Contact number" icon={Users} />
+              <StatCard label="Store ID" value={createdStaff.store_id} note="Assigned automatically from your manager account" icon={Store} />
+            </div>
+            <div className="mm-panel-heading"><div><h3>Staff ID</h3><p>{createdStaff.staff_id}</p></div></div>
+            <div className="mm-form-actions">
+              <button type="button" className="mm-button light" onClick={closeCreatePage}>Back to staff directory</button>
+              <button type="button" className="mm-button primary" onClick={() => { setCreatedStaff(null); notice.clear(); }}>Add another staff member</button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="mm-panel-heading"><div><h3>Add staff member</h3><p>The staff account will be assigned to your store automatically. They can sign in through the Staff Login page.</p></div><button type="button" className="mm-close" onClick={closeCreatePage} aria-label="Close form">×</button></div>
+            {!assignedStore ? <EmptyState title="Store profile is unavailable" detail="Refresh the manager workspace and try again after the assigned store loads." /> : (
+              <form className="mm-form-grid" onSubmit={submit}>
+                <label>Full name<input required minLength="2" maxLength="120" value={values.full_name} onChange={(event) => setValues((current) => ({ ...current, full_name: event.target.value }))} /></label>
+                <label>Email<input required type="email" maxLength="255" autoComplete="email" value={values.email} onChange={(event) => setValues((current) => ({ ...current, email: event.target.value }))} /></label>
+                <label>Phone number<input required type="tel" minLength="7" maxLength="20" autoComplete="tel" value={values.phone} onChange={(event) => setValues((current) => ({ ...current, phone: event.target.value }))} /></label>
+                <label>Initial password<input required type="password" minLength="8" maxLength="128" autoComplete="new-password" value={values.password} onChange={(event) => setValues((current) => ({ ...current, password: event.target.value }))} /></label>
+                <label className="wide">Assigned store<input value={`${assignedStore.store_name} (${assignedStore.store_id})`} readOnly /></label>
+                <div className="mm-form-actions"><button type="button" className="mm-button light" onClick={closeCreatePage} disabled={saving}>Cancel</button><button type="submit" className="mm-button primary" disabled={saving}>{saving ? "Creating…" : "Create staff account"}</button></div>
+              </form>
+            )}
+          </>
+        )}
+      </section>
+    ) : <>
     <section className="mm-stat-grid">
       <StatCard label="Staff profiles" value={loading ? "—" : number(staff.length)} note="Profiles with staff role" icon={Users} />
       <StatCard label="Active staff" value={loading ? "—" : number(activeCount)} note="Marked active in profiles" icon={CheckCircle2} tone="green" />
       <StatCard label="Inactive staff" value={loading ? "—" : number(staff.length - activeCount)} note="Can be reactivated" icon={XCircle} tone="orange" />
       <StatCard label="Unassigned staff" value={loading ? "—" : number(unassignedCount)} note="Need a store assignment" icon={Store} tone="blue" />
     </section>
-    {showForm && <section className="mm-panel mm-form-panel">
-      <div className="mm-panel-heading"><div><h3>Create staff account</h3><p>Create the login and assign the profile to the correct store. Share the temporary password securely outside this screen.</p></div><button type="button" className="mm-close" onClick={() => setShowForm(false)} aria-label="Close form">×</button></div>
-      <form className="mm-form-grid" onSubmit={submit}>
-        <label>Full name<input required minLength="2" maxLength="120" value={values.full_name} onChange={(event) => setValues((current) => ({ ...current, full_name: event.target.value }))} /></label>
-        <label>Email<input required type="email" value={values.email} onChange={(event) => setValues((current) => ({ ...current, email: event.target.value }))} /></label>
-        <label>Temporary password<input required type="password" minLength="8" autoComplete="new-password" value={values.password} onChange={(event) => setValues((current) => ({ ...current, password: event.target.value }))} /></label>
-        <label>Assigned store<select required value={values.store_id} onChange={(event) => setValues((current) => ({ ...current, store_id: event.target.value }))}><option value="">Select store</option>{stores.map((store) => <option key={store.store_id} value={store.store_id}>{store.store_name}</option>)}</select></label>
-        <div className="mm-form-actions"><button type="button" className="mm-button light" onClick={() => setShowForm(false)} disabled={saving}>Cancel</button><button type="submit" className="mm-button primary" disabled={saving || !stores.length}>{saving ? "Creating…" : "Create staff account"}</button></div>
-      </form>
-    </section>}
     <section className="mm-panel">
-      <div className="mm-panel-heading"><div><h3>Staff directory</h3><p>Search by name, email, role, user ID or assigned store.</p></div><div className="mm-panel-tools"><label className="mm-search"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search staff directory" /></label><button className="mm-button light" type="button" onClick={load} disabled={loading}><RefreshCw size={15} /> Refresh</button></div></div>
+      <div className="mm-panel-heading"><div><h3>Staff directory</h3><p>Search by name, email, phone, staff ID or assigned store.</p></div><div className="mm-panel-tools"><label className="mm-search"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search staff directory" /></label><button className="mm-button light" type="button" onClick={load} disabled={loading}><RefreshCw size={15} /> Refresh</button></div></div>
       <div className="mm-filter-row" role="group" aria-label="Filter staff status">
         {[{ id: "all", label: "All staff", count: staff.length }, { id: "active", label: "Active", count: activeCount }, { id: "inactive", label: "Inactive", count: staff.length - activeCount }].map((item) => <button type="button" key={item.id} className={`mm-filter ${filter === item.id ? "active" : ""}`} onClick={() => setFilter(item.id)}>{item.label}<span>{item.count}</span></button>)}
       </div>
       {loading ? <LoadingLine /> : <DataTable rows={visibleStaff} emptyTitle={staff.length ? "No staff match your search" : "No staff profiles found"} emptyDetail={staff.length ? "Try another name, email or status filter." : "Create a staff account to add a team member to the directory."} columns={[
+        { key: "staff_id", label: "Staff ID", render: (row) => <span className="mm-muted">{row.user_id}</span> },
         { key: "full_name", label: "Staff member", render: (row) => <strong>{row.full_name}</strong> },
         { key: "email", label: "Email", render: (row) => row.email || <span className="mm-muted">Managed by Supabase Auth</span> },
+        { key: "phone", label: "Phone", render: (row) => row.phone || <span className="mm-muted">Not provided</span> },
         { key: "store_id", label: "Assigned store", render: (row) => stores.find((store) => String(store.store_id) === String(row.store_id))?.store_name || row.store_id || <StatusTag status="pending">Not assigned</StatusTag> },
         { key: "role", label: "Role", render: (row) => <StatusTag status={row.role} /> },
         { key: "is_active", label: "Status", render: (row) => <StatusTag status={row.is_active ? "active" : "inactive"}>{row.is_active ? "Active" : "Inactive"}</StatusTag> },
         { key: "action", label: "Access", render: (row) => <button type="button" className={`mm-button small ${row.is_active ? "danger" : "primary"}`} disabled={saving} onClick={() => toggle(row)}>{row.is_active ? "Set inactive" : "Set active"}</button> },
       ]} />}
     </section>
-    <p className="mm-footnote">The active flag is stored in public.profiles. Authentication middleware and database row-level security must check this flag before it can enforce access restrictions.</p>
+    <p className="mm-footnote">Staff accounts use the same assigned store as the manager who creates them. Staff IDs are the Supabase Auth user IDs.</p>
+    </>}
   </div>;
 }
 

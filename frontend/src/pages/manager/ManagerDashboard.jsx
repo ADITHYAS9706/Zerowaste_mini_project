@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   ArrowDownToLine,
   ArrowRight,
-  ArrowUpRight,
   BrainCircuit,
   CalendarClock,
   CheckCircle2,
@@ -214,32 +213,4 @@ export default function ManagerDashboard({ data = {}, totalStock = 0, onNavigate
       <footer className="md-footer-note"><CheckCircle2 size={15} /> Stock health is calculated from the records currently loaded. Sales and forecasting insights are shown only when their APIs return data.</footer>
     </div>
   );
-}
-
-export function StaffDashboard({ data = {}, onNavigate = () => {}, loading = false }) {
-  const inventory = asArray(data.inventory);
-  const batches = asArray(data.batches);
-  const products = asArray(data.products);
-  const lowStock = inventory.filter((row) => Number(row.available_quantity || 0) <= 10).length;
-  const expiryAttention = batches.filter((batch) => Number(batch.quantity_remaining || 0) > 0 && (daysUntil(batch.expiry_date) ?? 99) <= 7).length;
-  const steps = [
-    { id: "inventory", title: "Check stock levels", detail: "Review available quantities before receiving or selling goods.", icon: Warehouse },
-    { id: "batches", title: "Receive a delivery", detail: "Create a batch with quantity and expiry dates when stock arrives.", icon: ArrowDownToLine },
-    { id: "sales", title: "Record a sale", detail: "Save the sale so eligible batch quantities are deducted using FEFO.", icon: ShoppingCart },
-    { id: "expiry", title: "Handle expiry alerts", detail: "Prioritise expired and near-expiry items before they become waste.", icon: CalendarClock },
-  ];
-  return <div className="manager-home md-staff-home">
-    <section className="md-hero md-staff-hero"><div className="md-hero-copy"><span className="md-eyebrow">STAFF WORKSPACE</span><h2>Daily store operations</h2><p>A manager-facing overview of the key tasks available to store staff.</p></div><button type="button" className="md-button md-button-primary" onClick={() => onNavigate("inventory")}><Warehouse size={15} /> Open inventory</button></section>
-    <section className="md-stat-grid">
-      <Stat label="Products to handle" value={loading ? "—" : fmt(products.length)} hint="Registered catalogue items" icon={Package} tone="green" onClick={() => onNavigate("products")} />
-      <Stat label="Inventory records" value={loading ? "—" : fmt(inventory.length)} hint="Product and store stock rows" icon={Warehouse} tone="blue" onClick={() => onNavigate("inventory")} />
-      <Stat label="Low-stock records" value={loading ? "—" : fmt(lowStock)} hint="At or below 10 units" icon={AlertTriangle} tone="orange" onClick={() => onNavigate("inventory")} />
-      <Stat label="Expiry actions" value={loading ? "—" : fmt(expiryAttention)} hint="Expired or due within 7 days" icon={CalendarClock} tone="red" onClick={() => onNavigate("expiry")} />
-    </section>
-    <section className="md-panel">
-      <SectionTitle title="Daily workflow" detail="Use these steps to keep receiving, sales and expiry records in sync." />
-      <div className="md-workflow-grid">{steps.map((step, index) => { const Icon = step.icon; return <button type="button" className="md-workflow-step" key={step.id} onClick={() => onNavigate(step.id)}><span className="md-step-number">{index + 1}</span><span className="md-workflow-icon"><Icon size={19} /></span><strong>{step.title}</strong><small>{step.detail}</small><span className="md-step-link">Open task <ArrowUpRight size={14} /></span></button>; })}</div>
-    </section>
-    <section className="md-panel"><SectionTitle title="Operational guidance" detail="What staff actions update in ZeroWasteNet." /><div className="md-guidance-grid"><div><CheckCircle2 size={18} /><strong>Receiving stock</strong><span>Each delivery is saved as a separate batch to preserve expiry traceability.</span></div><div><CheckCircle2 size={18} /><strong>Recording sales</strong><span>The sales endpoint deducts quantity from the earliest-expiring eligible batch.</span></div><div><AlertTriangle size={18} /><strong>Expiry monitoring</strong><span>Expired and near-expiry stock must be reviewed before it is offered or sold.</span></div></div><p className="md-caveat">Individual staff activity logs and task completion tracking are not connected yet. This page summarizes current inventory records and links to the operational screens.</p></section>
-  </div>;
 }

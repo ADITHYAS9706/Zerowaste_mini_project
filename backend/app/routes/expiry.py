@@ -1,13 +1,17 @@
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import text
 
 from app.database import engine
+from app.auth import get_authenticated_profile
 
 router = APIRouter(prefix="/expiry", tags=["Expiry Management"])
 
 
 @router.get("/")
-def get_expiry_records(status: str = Query(default="all", pattern="^(all|expired|near|safe)$")):
+def get_expiry_records(
+    status: str = Query(default="all", pattern="^(all|expired|near|safe)$"),
+    profile=Depends(get_authenticated_profile),
+):
     try:
         with engine.connect() as connection:
             rows = connection.execute(
@@ -22,9 +26,10 @@ def get_expiry_records(status: str = Query(default="all", pattern="^(all|expired
                     LEFT JOIN public.products p ON p.product_id = b.product_id
                     LEFT JOIN public.stores st ON st.store_id = b.store_id
                     WHERE b.quantity_remaining > 0
+                      AND b.store_id = :store_id
                     ORDER BY b.expiry_date ASC, b.batch_id ASC
-                """
-                )
+                """),
+                {"store_id": profile["store_id"]}
             ).mappings().all()
 
         result = []

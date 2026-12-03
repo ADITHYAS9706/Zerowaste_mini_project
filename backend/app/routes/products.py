@@ -1,14 +1,18 @@
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
 from app.database import engine
 from app.schemas.product import ProductCreate
+from app.auth import get_authenticated_profile, require_role
 
 router = APIRouter(prefix="/products", tags=["Products"])
 
 
 @router.post("/")
-def create_product(product: ProductCreate):
+def create_product(
+    product: ProductCreate,
+    profile=Depends(require_role("manager")),
+):
     try:
         with engine.begin() as connection:
 
@@ -66,7 +70,7 @@ def create_product(product: ProductCreate):
 
 
 @router.get("/")
-def get_products():
+def get_products(profile=Depends(get_authenticated_profile)):
     try:
         with engine.connect() as connection:
             result = connection.execute(
@@ -99,7 +103,11 @@ def get_products():
 
 
 @router.put("/{product_id}")
-def update_product(product_id: str, product: ProductCreate):
+def update_product(
+    product_id: str,
+    product: ProductCreate,
+    profile=Depends(require_role("manager")),
+):
     try:
         with engine.begin() as connection:
             result = connection.execute(text("""
@@ -122,7 +130,10 @@ def update_product(product_id: str, product: ProductCreate):
 
 
 @router.delete("/{product_id}")
-def delete_product(product_id: str):
+def delete_product(
+    product_id: str,
+    profile=Depends(require_role("manager")),
+):
     try:
         with engine.begin() as connection:
             product = connection.execute(

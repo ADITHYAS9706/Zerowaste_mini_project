@@ -1,10 +1,11 @@
 from datetime import date
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from app.database import engine
+from app.auth import get_authenticated_profile
 
 router = APIRouter(prefix="/sales", tags=["Sales"])
 
@@ -17,7 +18,7 @@ class SaleCreate(BaseModel):
 
 
 @router.get("/")
-def get_sales(limit: int = 250):
+def get_sales(limit: int = 250, profile=Depends(get_authenticated_profile)):
     limit = min(max(limit, 1), 1000)
     try:
         with engine.connect() as connection:
@@ -38,9 +39,10 @@ def get_sales(limit: int = 250):
                     FROM public.sales s
                     LEFT JOIN public.products p ON p.product_id = s.product_id
                     LEFT JOIN public.stores st ON st.store_id = s.store_id
+                    WHERE s.store_id = :store_id
                     ORDER BY s.sale_date DESC, s.created_at DESC
                     LIMIT :limit
-                """), {"limit": limit}
+                """), {"limit": limit, "store_id": profile["store_id"]}
             ).mappings().all()
         return [dict(row) for row in rows]
     except Exception as error:
@@ -49,7 +51,9 @@ def get_sales(limit: int = 250):
 
 
 @router.post("/", status_code=201)
-def create_sale(sale: SaleCreate):
+def create_sale(sale: SaleCreate, profile=Depends(get_authenticated_profile)):
+    if sale.store_id != profile["store_id"]:
+        raise HTTPException(status_code=403, detail="Cannot record a sale for another store")
     try:
         with engine.begin() as connection:
             product = connection.execute(

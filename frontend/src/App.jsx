@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { AlertCircle, X } from "lucide-react";
 
 import ManagerLayout from "./pages/layouts/ManagerLayout";
-import ManagerDashboard, { StaffDashboard } from "./pages/manager/ManagerDashboard";
+import ManagerDashboard from "./pages/manager/ManagerDashboard";
 import InventoryManagement from "./pages/manager/InventoryManagement";
 import ProductManagement from "./pages/manager/ProductManagement";
 import BatchManagement from "./pages/manager/BatchManagement";
@@ -210,8 +210,6 @@ export default function App() {
         {activePage === "staff" && <StaffManagement stores={data.stores} />}
         {activePage === "settings" && <SettingsManagement stores={data.stores} storesLoading={collectionLoading.stores} onRefresh={loadData} />}
       </Suspense>
-      {activePage === "staff-dashboard" && <StaffDashboard data={data} onNavigate={changePage} loading={Object.values(collectionLoading).some(Boolean)} />}
-
       {showBatchForm && <BatchModal products={data.products} stores={data.stores} onClose={() => setShowBatchForm(false)} onSave={saveBatch} saving={savingBatch} error={batchError} />}
     </ManagerLayout>
   );

@@ -15,7 +15,6 @@ import {
   Boxes,
   Menu,
   X,
-  UserRound,
 } from "lucide-react";
 
 const managerNavigation = [
@@ -40,8 +39,7 @@ export default function ManagerLayout({
 }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const activeLabel =
-    managerNavigation.find((item) => item.id === activePage)?.label ||
-    (activePage === "staff-dashboard" ? "Staff Dashboard" : "Dashboard");
+    managerNavigation.find((item) => item.id === activePage)?.label || "Dashboard";
 
   function handleNavigate(page) {
     onNavigate(page);
@@ -97,19 +95,6 @@ export default function ManagerLayout({
             );
           })}
         </nav>
-
-        <div className="manager-staff-link">
-          <div className="nav-heading">QUICK ACCESS</div>
-          <button
-            type="button"
-            className={`nav-item ${activePage === "staff-dashboard" ? "active" : ""}`}
-            onClick={() => handleNavigate("staff-dashboard")}
-            aria-current={activePage === "staff-dashboard" ? "page" : undefined}
-          >
-            <UserRound size={19} aria-hidden="true" />
-            <span>Staff Dashboard</span>
-          </button>
-        </div>
 
         <div className="sidebar-footer">
           <div className="status-dot" />

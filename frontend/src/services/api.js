@@ -6,6 +6,14 @@ const api = axios.create({
   timeout: 20000,
 });
 
+api.interceptors.request.use(async (config) => {
+  const accessToken = localStorage.getItem("zerowastenet_access_token");
+  if (accessToken) {
+    config.headers.Authorization = `Bearer ${accessToken}`;
+  }
+  return config;
+});
+
 export const getNearbyStores = (latitude, longitude, radius = 10) =>
   api.get("/stores/nearby", { params: { latitude, longitude, radius_km: radius } });
 

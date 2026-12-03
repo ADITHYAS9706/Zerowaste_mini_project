@@ -2,10 +2,11 @@ import csv
 from datetime import date, datetime
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import text
 
 from app.database import engine
+from app.auth import get_authenticated_profile
 
 router = APIRouter(prefix="/forecast", tags=["AI Forecast"])
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -13,7 +14,13 @@ FORECAST_FILE = BACKEND_DIR / "seven_day_forecast.csv"
 
 
 @router.get("/")
-def get_forecast(store_id: str | None = Query(default=None)):
+def get_forecast(
+    store_id: str | None = Query(default=None),
+    profile=Depends(get_authenticated_profile),
+):
+    if store_id and store_id != profile["store_id"]:
+        raise HTTPException(status_code=403, detail="Cannot access forecast data for another store")
+    store_id = profile["store_id"]
     if not FORECAST_FILE.exists():
         raise HTTPException(
             status_code=404,

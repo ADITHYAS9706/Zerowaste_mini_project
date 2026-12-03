@@ -1,14 +1,17 @@
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
 from app.database import engine
 from app.schemas.batch import BatchCreate
+from app.auth import get_authenticated_profile
 
 router = APIRouter(prefix="/batches", tags=["Batches"])
 
 
 @router.post("/")
-def create_batch(batch: BatchCreate):
+def create_batch(batch: BatchCreate, profile=Depends(get_authenticated_profile)):
+    if batch.store_id != profile["store_id"]:
+        raise HTTPException(status_code=403, detail="Cannot create a batch for another store")
     try:
         with engine.begin() as connection:
 
@@ -62,15 +65,17 @@ def create_batch(batch: BatchCreate):
 
 
 @router.get("/")
-def get_batches():
+def get_batches(profile=Depends(get_authenticated_profile)):
     try:
         with engine.connect() as connection:
             result = connection.execute(
                 text("""
                     SELECT *
                     FROM public.inventory_batches
+                    WHERE store_id = :store_id
                     ORDER BY batch_id
-                """)
+                """),
+                {"store_id": profile["store_id"]}
             )
 
             return [dict(row) for row in result.mappings().all()]

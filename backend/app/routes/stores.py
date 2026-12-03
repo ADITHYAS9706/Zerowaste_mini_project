@@ -5,10 +5,11 @@ import os
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 from supabase import create_client
+from app.auth import get_authenticated_profile
 
 
 # -----------------------------------------
@@ -102,7 +103,10 @@ def register_store(registration: StoreRegistration):
     if not SUPABASE_URL or not SUPABASE_SERVICE_ROLE_KEY:
         raise HTTPException(
             status_code=500,
-            detail="Supabase backend configuration is missing"
+            detail=(
+                "Supabase backend configuration is missing. Set SUPABASE_URL and "
+                "SUPABASE_SERVICE_ROLE_KEY in backend/.env, then restart FastAPI."
+            ),
         )
 
     supabase = create_client(
@@ -235,7 +239,7 @@ def register_store(registration: StoreRegistration):
 # -----------------------------------------
 
 @router.get("/")
-def get_stores():
+def get_stores(profile=Depends(get_authenticated_profile)):
 
     try:
 
@@ -251,8 +255,10 @@ def get_stores():
                         longitude,
                         phone
                     FROM public.stores
+                    WHERE store_id = :store_id
                     ORDER BY store_id
-                """)
+                """),
+                {"store_id": profile["store_id"]}
             )
 
             stores = [
