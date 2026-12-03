@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { AlertCircle, X } from "lucide-react";
 
+import BarcodeScanner from "./components/BarcodeScanner";
+import { parseProductScan } from "./productScan";
 import ManagerLayout from "./pages/layouts/ManagerLayout";
 import ManagerDashboard from "./pages/manager/ManagerDashboard";
 import InventoryManagement from "./pages/manager/InventoryManagement";
@@ -33,6 +35,12 @@ function responseRows(result) {
   return Array.isArray(result?.data) ? result.data : [];
 }
 
+function dateAfterDays(date, days) {
+  if (!date || !days) return "";
+  const [year, month, day] = date.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
+}
+
 function BatchModal({ products, stores, onClose, onSave, saving, error }) {
   const [values, setValues] = useState({
     product_id: products[0]?.product_id || "",
@@ -43,9 +51,32 @@ function BatchModal({ products, stores, onClose, onSave, saving, error }) {
     manufacturing_date: "",
     expiry_date: "",
   });
+  const [scanFeedback, setScanFeedback] = useState("");
+  const selectedProduct = products.find((item) => item.product_id === values.product_id);
+  const suggestedExpiryDate = dateAfterDays(values.manufacturing_date, selectedProduct?.shelf_life_days);
 
   function set(name, value) {
     setValues((current) => ({ ...current, [name]: value }));
+  }
+
+  function handleProductScan(rawValue) {
+    const scanned = parseProductScan(rawValue);
+    const raw = String(rawValue ?? "").trim();
+    const product = products.find((item) => {
+      const id = String(item.product_id ?? "");
+      const barcode = String(item.barcode ?? "");
+      return (scanned.product_id && id === scanned.product_id)
+        || (scanned.barcode && barcode && barcode.toLowerCase() === scanned.barcode.toLowerCase())
+        || id.toLowerCase() === raw.toLowerCase();
+    });
+
+    if (!product) {
+      setScanFeedback("No registered product matches this code. Register the product first, or select it from the list.");
+      return;
+    }
+
+    set("product_id", product.product_id);
+    setScanFeedback(`${product.product_name} selected. Enter the batch quantities and required expiry date.`);
   }
 
   function submit(event) {
@@ -66,6 +97,8 @@ function BatchModal({ products, stores, onClose, onSave, saving, error }) {
           <div><h2 id="batch-modal-title">Register stock batch</h2><p>Record each delivery separately to track its expiry.</p></div>
           <button type="button" className="icon-button" onClick={onClose} aria-label="Close"><X size={19} /></button>
         </div>
+        <BarcodeScanner onScan={handleProductScan} />
+        {scanFeedback && <div className="alert" role="status">{scanFeedback}</div>}
         <form onSubmit={submit}>
           <div className="form-grid">
             <label className="form-field">Product
@@ -94,6 +127,7 @@ function BatchModal({ products, stores, onClose, onSave, saving, error }) {
             </label>
             <label className="form-field">Expiry date
               <input required type="date" value={values.expiry_date} onChange={(event) => set("expiry_date", event.target.value)} />
+              {suggestedExpiryDate && <small>Based on the product shelf life, expiry should be on or before {suggestedExpiryDate}.</small>}
             </label>
           </div>
           {error && <div className="alert error" role="alert">{error}</div>}
@@ -169,6 +203,12 @@ export default function App() {
     }
     if (payload.manufacturing_date && payload.expiry_date && payload.manufacturing_date > payload.expiry_date) {
       setBatchError("Expiry date must be on or after the manufacturing date.");
+      return;
+    }
+    const product = data.products.find((item) => item.product_id === payload.product_id);
+    const latestExpiry = dateAfterDays(payload.manufacturing_date, product?.shelf_life_days);
+    if (latestExpiry && payload.expiry_date > latestExpiry) {
+      setBatchError(`Expiry date exceeds this product's ${product.shelf_life_days}-day shelf life from its manufacturing date.`);
       return;
     }
     if (data.batches.some((batch) => String(batch.batch_code || "").trim().toLowerCase() === payload.batch_code.trim().toLowerCase())) {

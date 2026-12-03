@@ -3,6 +3,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from app.database import engine
 from app.auth import get_authenticated_profile
@@ -114,7 +115,7 @@ def create_sale(sale: SaleCreate, profile=Depends(get_authenticated_profile)):
                         (sale_date, store_id, product_id, quantity_sold, selling_price, created_at)
                     VALUES
                         (:sale_date, :store_id, :product_id, :quantity_sold, :selling_price, NOW())
-                    RETURNING sale_id
+                    RETURNING sale_id, sale_date, created_at
                 """),
                 {
                     "sale_date": date.today(),
@@ -124,16 +125,26 @@ def create_sale(sale: SaleCreate, profile=Depends(get_authenticated_profile)):
                     "selling_price": price,
                 },
             ).mappings().first()
+            if not inserted:
+                raise HTTPException(status_code=500, detail="Unable to confirm recorded sale")
 
         return {
             "message": "Sale recorded and stock deducted using FEFO",
-            "sale_id": inserted["sale_id"] if inserted else None,
+            "sale_id": inserted["sale_id"],
+            "sale_date": inserted["sale_date"],
+            "created_at": inserted["created_at"],
             "quantity_sold": sale.quantity_sold,
             "selling_price": price,
             "total_amount": round(sale.quantity_sold * price, 2),
         }
     except HTTPException:
         raise
+    except IntegrityError as error:
+        print("Create sale integrity error:", repr(error))
+        raise HTTPException(
+            status_code=409,
+            detail="Sale could not be recorded because it conflicts with existing sale or inventory data",
+        )
     except Exception as error:
         print("Create sale error:", repr(error))
         raise HTTPException(status_code=500, detail="Unable to record sale")

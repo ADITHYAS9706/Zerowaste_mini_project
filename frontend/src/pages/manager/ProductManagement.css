@@ -78,6 +78,7 @@
 .pm-field input:focus { border-color: #70ad83; box-shadow: 0 0 0 3px rgba(65, 145, 90, .1); }
 .pm-field small { color: #98a59d; font-size: 9px; line-height: 1.4; }
 .pm-form-error { margin-top: 14px; padding: 10px 12px; border: 1px solid #f0d2d2; border-radius: 8px; background: #fff6f6; color: #a94b4b; font-size: 10px; line-height: 1.5; }
+.pm-scan-feedback { margin: -4px 0 14px; color: #54745e; font-size: 10px; line-height: 1.5; }
 .pm-modal-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 21px; padding-top: 15px; border-top: 1px solid #edf1ed; }
 .pm-confirm-modal { width: min(420px, 100%); text-align: center; }
 .pm-delete-icon { display: grid; place-items: center; width: 48px; height: 48px; margin: 0 auto 12px; border-radius: 15px; background: #fff0f0; color: #b34d4d; }

@@ -1,6 +1,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
+from datetime import timedelta
 from app.database import engine
 from app.schemas.batch import BatchCreate
 from app.auth import get_authenticated_profile
@@ -12,6 +13,25 @@ router = APIRouter(prefix="/batches", tags=["Batches"])
 def create_batch(batch: BatchCreate, profile=Depends(get_authenticated_profile)):
     if batch.store_id != profile["store_id"]:
         raise HTTPException(status_code=403, detail="Cannot create a batch for another store")
+    if batch.manufacturing_date and batch.expiry_date:
+        try:
+            with engine.connect() as connection:
+                shelf_life_days = connection.execute(
+                    text("SELECT shelf_life_days FROM public.products WHERE product_id = :product_id"),
+                    {"product_id": batch.product_id},
+                ).scalar_one_or_none()
+            if shelf_life_days is not None:
+                latest_expiry = batch.manufacturing_date + timedelta(days=shelf_life_days)
+                if batch.expiry_date > latest_expiry:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"Expiry date exceeds this product's {shelf_life_days}-day shelf life from its manufacturing date",
+                    )
+        except HTTPException:
+            raise
+        except Exception as error:
+            print("Batch shelf-life validation error:", repr(error))
+            raise HTTPException(status_code=500, detail="Unable to validate product shelf life")
     try:
         with engine.begin() as connection:
 

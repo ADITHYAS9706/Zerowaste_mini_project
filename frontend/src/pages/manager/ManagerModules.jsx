@@ -11,6 +11,7 @@ import {
   ClipboardList,
   Package,
   Plus,
+  Printer,
   RefreshCw,
   Search,
   Settings,
@@ -46,6 +47,8 @@ import {
   updateStaffStatus,
   updateStore,
 } from "../../services/api";
+import BarcodeScanner from "../../components/BarcodeScanner";
+import { parseProductScan } from "../../productScan";
 import "./ManagerModules.css";
 
 const currency = (value) => `₹${(Number(value) || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
@@ -117,6 +120,35 @@ function StatusTag({ status, children }) {
   return <span className={`mm-status ${value}`}>{children || status || "Unknown"}</span>;
 }
 
+function SaleReceipt({ sale, onClose }) {
+  return <div className="mm-receipt-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+    <section className="mm-receipt" role="dialog" aria-modal="true" aria-labelledby="mm-receipt-title">
+      <header className="mm-receipt-header">
+        <div><span className="mm-eyebrow">ZERO WASTE STORE</span><h2 id="mm-receipt-title">Sales receipt</h2></div>
+        <button type="button" className="mm-close mm-receipt-close" onClick={onClose} aria-label="Close receipt">×</button>
+      </header>
+      <div className="mm-receipt-meta">
+        <div><span>Receipt</span><strong>{sale.sale_id ? `#${sale.sale_id}` : "Sale"}</strong></div>
+        <div><span>Date</span><strong>{dateLabel(sale.sale_date || sale.created_at)}</strong></div>
+        <div><span>Store</span><strong>{sale.store_name || sale.store_id || "—"}</strong></div>
+      </div>
+      <div className="mm-receipt-rule" />
+      <div className="mm-receipt-line mm-receipt-line-heading"><span>Product</span><span>Amount</span></div>
+      <div className="mm-receipt-line">
+        <div><strong>{sale.product_name || sale.product_id}</strong><small>{sale.product_id}{sale.barcode ? ` · ${sale.barcode}` : ""}</small><small>{number(sale.quantity_sold)} × {currency(sale.selling_price)}</small></div>
+        <strong>{currency(sale.total_amount ?? Number(sale.quantity_sold) * Number(sale.selling_price))}</strong>
+      </div>
+      <div className="mm-receipt-rule" />
+      <div className="mm-receipt-total"><span>Total</span><strong>{currency(sale.total_amount ?? Number(sale.quantity_sold) * Number(sale.selling_price))}</strong></div>
+      <p className="mm-receipt-thanks">Thank you for your purchase.</p>
+      <div className="mm-receipt-actions">
+        <button type="button" className="mm-button light" onClick={onClose}>Close</button>
+        <button type="button" className="mm-button primary" onClick={() => window.print()}><Printer size={15} /> Print bill</button>
+      </div>
+    </section>
+  </div>;
+}
+
 // ------------------------------ SALES ------------------------------
 export function SalesManagement({ products = [], stores = [], onRefresh = () => {} }) {
   const [sales, setSales] = useState([]);
@@ -124,6 +156,8 @@ export function SalesManagement({ products = [], stores = [], onRefresh = () => 
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState("");
+  const [scanFeedback, setScanFeedback] = useState("");
+  const [receipt, setReceipt] = useState(null);
   const [values, setValues] = useState({ store_id: stores[0]?.store_id || "", product_id: products[0]?.product_id || "", quantity_sold: "1", selling_price: "" });
   const notice = useMessage();
 
@@ -147,10 +181,48 @@ export function SalesManagement({ products = [], stores = [], onRefresh = () => 
   const revenue = sales.reduce((sum, sale) => sum + Number(sale.total_amount ?? Number(sale.quantity_sold || 0) * Number(sale.selling_price || 0)), 0);
   const units = sales.reduce((sum, sale) => sum + Number(sale.quantity_sold || 0), 0);
 
+  function handleSaleScan(rawValue) {
+    const scanned = parseProductScan(rawValue);
+    const raw = String(rawValue ?? "").trim();
+    const product = products.find((item) => {
+      const id = String(item.product_id ?? "");
+      const barcode = String(item.barcode ?? "");
+      return (scanned.product_id && id === scanned.product_id)
+        || (scanned.barcode && barcode && barcode.toLowerCase() === scanned.barcode.toLowerCase())
+        || id.toLowerCase() === raw.toLowerCase();
+    });
+
+    if (!product) {
+      setScanFeedback("No registered product matches this code. Select the product manually or register it first.");
+      return;
+    }
+
+    setValues((current) => ({
+      ...current,
+      product_id: product.product_id,
+      selling_price: product.unit_price ?? "",
+    }));
+    setScanFeedback(`${product.product_name} selected.`);
+  }
+
   async function submit(event) {
     event.preventDefault(); notice.clear(); setSaving(true);
     try {
-      await createSale({ ...values, quantity_sold: Number(values.quantity_sold), selling_price: values.selling_price === "" ? null : Number(values.selling_price) });
+      const response = await createSale({ ...values, quantity_sold: Number(values.quantity_sold), selling_price: values.selling_price === "" ? null : Number(values.selling_price) });
+      const saved = response?.data || {};
+      const store = stores.find((item) => String(item.store_id) === String(values.store_id));
+      setReceipt({
+        ...saved,
+        sale_date: saved.sale_date || new Date().toISOString(),
+        store_id: values.store_id,
+        store_name: store?.store_name || values.store_id,
+        product_id: selectedProduct?.product_id || values.product_id,
+        product_name: selectedProduct?.product_name || values.product_id,
+        barcode: selectedProduct?.barcode || "",
+        quantity_sold: Number(values.quantity_sold),
+        selling_price: Number(saved.selling_price ?? (values.selling_price === "" ? selectedProduct?.unit_price : values.selling_price) ?? 0),
+        total_amount: Number(saved.total_amount ?? 0),
+      });
       setShowForm(false); setValues((current) => ({ ...current, quantity_sold: "1", selling_price: "" }));
       await load(); await onRefresh();
       notice.setMessage("Sale recorded. Eligible stock was deducted using FEFO (earliest expiry first).");
@@ -159,7 +231,7 @@ export function SalesManagement({ products = [], stores = [], onRefresh = () => 
   }
 
   return <div className="mm-page">
-    <PageHeading title="Sales management" description="Record store sales, review transaction history and deduct stock from the earliest-expiring eligible batches." icon={ShoppingCart} action={<div className="mm-heading-actions"><button className="mm-button light" type="button" onClick={load} disabled={loading}><RefreshCw size={15} /> Refresh sales</button><button className="mm-button primary" onClick={() => setShowForm((open) => !open)} type="button"><Plus size={16} /> Record sale</button></div>} />
+    <PageHeading title="Sales management" description="Record store sales, review transaction history and deduct stock from the earliest-expiring eligible batches." icon={ShoppingCart} action={<div className="mm-heading-actions"><button className="mm-button light" type="button" onClick={load} disabled={loading}><RefreshCw size={15} /> Refresh sales</button><button className="mm-button primary" onClick={() => setShowForm((open) => !open)} type="button" aria-expanded={showForm}><Plus size={16} /> {showForm ? "Close sale form" : "Record sale"}</button></div>} />
     <Notice {...notice} onDismiss={notice.clear} />
     <section className="mm-stat-grid">
       <StatCard label="Sales transactions" value={loading ? "—" : number(sales.length)} note="Transactions returned by the API" icon={ShoppingCart} />
@@ -167,17 +239,22 @@ export function SalesManagement({ products = [], stores = [], onRefresh = () => 
       <StatCard label="Gross sales in loaded history" value={loading ? "—" : currency(revenue)} note="Based on up to 250 returned transactions" icon={CircleDollarSign} tone="purple" />
       <StatCard label="Stores represented" value={loading ? "—" : number(new Set(sales.map((sale) => sale.store_id)).size)} note="Stores with recorded sales" icon={Store} tone="orange" />
     </section>
-    {showForm && <section className="mm-panel mm-form-panel">
-      <div className="mm-panel-heading"><div><h3>Record a sale</h3><p>Stock is deducted in the backend after the transaction is validated.</p></div><button className="mm-close" onClick={() => setShowForm(false)} type="button">×</button></div>
-      <form className="mm-form-grid" onSubmit={submit}>
-        <label>Store<select required value={values.store_id} onChange={(event) => setValues((v) => ({ ...v, store_id: event.target.value }))}><option value="">Select store</option>{stores.map((store) => <option key={store.store_id} value={store.store_id}>{store.store_name} ({store.store_id})</option>)}</select></label>
-        <label>Product<select required value={values.product_id} onChange={(event) => { const product = products.find((p) => String(p.product_id) === event.target.value); setValues((v) => ({ ...v, product_id: event.target.value, selling_price: product?.unit_price ?? "" })); }}><option value="">Select product</option>{products.map((product) => <option key={product.product_id} value={product.product_id}>{product.product_name}</option>)}</select></label>
-        <label>Quantity sold<input required type="number" min="1" step="1" value={values.quantity_sold} onChange={(event) => setValues((v) => ({ ...v, quantity_sold: event.target.value }))} /></label>
-        <label>Selling price per unit (₹)<input type="number" min="0" step="0.01" value={values.selling_price === "" ? (selectedProduct?.unit_price ?? "") : values.selling_price} onChange={(event) => setValues((v) => ({ ...v, selling_price: event.target.value }))} /></label>
-        <div className="mm-form-note">Available unexpired stock is checked by the server. If the quantity is insufficient, the sale is rejected and inventory is unchanged.</div>
-        <div className="mm-form-actions"><button className="mm-button light" type="button" onClick={() => setShowForm(false)}>Cancel</button><button className="mm-button primary" type="submit" disabled={saving || !products.length || !stores.length}>{saving ? "Saving…" : "Save sale"}</button></div>
-      </form>
-    </section>}
+    {showForm && <div className="mm-sale-dialog-backdrop" onMouseDown={(event) => event.target === event.currentTarget && !saving && setShowForm(false)}>
+      <section className="mm-panel mm-form-panel mm-sale-dialog" role="dialog" aria-modal="true" aria-labelledby="mm-sale-form-title">
+        <div className="mm-panel-heading"><div><h3 id="mm-sale-form-title">Record a sale</h3><p>Stock is deducted in the backend after the transaction is validated.</p></div><button className="mm-close" onClick={() => !saving && setShowForm(false)} type="button" disabled={saving} aria-label="Close sale form">×</button></div>
+        <form className="mm-form-grid" onSubmit={submit}>
+          <BarcodeScanner onScan={handleSaleScan} buttonLabel="Scan product barcode or QR" />
+          {scanFeedback && <div className="mm-form-note wide" role="status">{scanFeedback}</div>}
+          {(!products.length || !stores.length) && <div className="mm-sale-form-blocker wide" role="alert">{!products.length ? "No products are available. Refresh the catalogue or register a product first. " : ""}{!stores.length ? "No store is assigned to this manager account." : ""}</div>}
+          <label>Store<select required value={values.store_id} onChange={(event) => setValues((v) => ({ ...v, store_id: event.target.value }))}><option value="">Select store</option>{stores.map((store) => <option key={store.store_id} value={store.store_id}>{store.store_name} ({store.store_id})</option>)}</select></label>
+          <label>Product<select required value={values.product_id} onChange={(event) => { const product = products.find((p) => String(p.product_id) === event.target.value); setValues((v) => ({ ...v, product_id: event.target.value, selling_price: product?.unit_price ?? "" })); }}><option value="">Select product</option>{products.map((product) => <option key={product.product_id} value={product.product_id}>{product.product_name}</option>)}</select></label>
+          <label>Quantity sold<input required type="number" min="1" step="1" value={values.quantity_sold} onChange={(event) => setValues((v) => ({ ...v, quantity_sold: event.target.value }))} /></label>
+          <label>Selling price per unit (₹)<input type="number" min="0" step="0.01" value={values.selling_price === "" ? (selectedProduct?.unit_price ?? "") : values.selling_price} onChange={(event) => setValues((v) => ({ ...v, selling_price: event.target.value }))} /></label>
+          <div className="mm-form-note">Available unexpired stock is checked by the server. If the quantity is insufficient, the sale is rejected and inventory is unchanged.</div>
+          <div className="mm-form-actions"><button className="mm-button light" type="button" onClick={() => !saving && setShowForm(false)} disabled={saving}>Cancel</button><button className="mm-button primary" type="submit" disabled={saving || !products.length || !stores.length}>{saving ? "Saving…" : "Save sale"}</button></div>
+        </form>
+      </section>
+    </div>}
     <section className="mm-panel">
       <div className="mm-panel-heading"><div><h3>Sales history</h3><p>Latest transactions returned by the API (maximum 250).</p></div><label className="mm-search"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search product, store or ID" /></label></div>
       {loading ? <LoadingLine text="Loading sales history…" /> : <DataTable rows={filteredSales} emptyTitle="No sales records" emptyDetail="Record a sale to begin building transaction history." columns={[
@@ -186,8 +263,10 @@ export function SalesManagement({ products = [], stores = [], onRefresh = () => 
         { key: "store_name", label: "Store", render: (row) => row.store_name || row.store_id },
         { key: "quantity_sold", label: "Quantity" }, { key: "selling_price", label: "Unit price", render: (row) => currency(row.selling_price) },
         { key: "total_amount", label: "Total", render: (row) => <strong>{currency(row.total_amount)}</strong> },
+        { key: "bill", label: "Bill", render: (row) => <button type="button" className="mm-button light small" onClick={() => setReceipt(row)}><Printer size={13} /> Print bill</button> },
       ]} />}
     </section>
+    {receipt && <SaleReceipt sale={receipt} onClose={() => setReceipt(null)} />}
   </div>;
 }
 

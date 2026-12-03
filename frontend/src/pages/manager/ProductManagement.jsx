@@ -12,6 +12,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import BarcodeScanner from "../../components/BarcodeScanner";
+import { parseProductScan } from "../../productScan";
 import "./ProductManagement.css";
 
 function normalise(value) {
@@ -49,20 +51,97 @@ function ProductForm({ initialProduct, onCancel, onSave, saving, error }) {
     category: initialProduct?.category ?? "",
     barcode: productBarcode(initialProduct),
     unit: initialProduct?.unit ?? "",
+    shelf_life_days: initialProduct?.shelf_life_days ?? "",
     unit_price: initialProduct?.unit_price ?? "",
     base_daily_demand: initialProduct?.base_daily_demand ?? "",
   }));
+  const [scanFeedback, setScanFeedback] = useState("");
+  const [lookingUpBarcode, setLookingUpBarcode] = useState(false);
+  const [validationError, setValidationError] = useState("");
 
   function update(name, value) {
     setValues((current) => ({ ...current, [name]: value }));
   }
 
+  async function handleScan(rawValue) {
+    const scanned = parseProductScan(rawValue);
+    let resolvedName = scanned.product_name || values.product_name;
+    let resolvedCategory = scanned.category || values.category;
+    setValues((current) => ({
+      ...current,
+      product_name: scanned.product_name || current.product_name,
+      category: scanned.category || current.category,
+      barcode: scanned.barcode || current.barcode,
+      unit: scanned.unit || current.unit,
+      shelf_life_days: scanned.shelf_life_days || current.shelf_life_days,
+      unit_price: scanned.unit_price !== "" ? scanned.unit_price : current.unit_price,
+      base_daily_demand: scanned.base_daily_demand !== "" ? scanned.base_daily_demand : current.base_daily_demand,
+    }));
+
+    let lookupMessage = "";
+    if (/^\d{8,14}$/.test(scanned.barcode) && (!scanned.product_name || !scanned.category)) {
+      setLookingUpBarcode(true);
+      try {
+        const response = await fetch(
+          `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(scanned.barcode)}.json?fields=product_name,categories,categories_tags`,
+          { signal: AbortSignal.timeout(8000) },
+        );
+        if (!response.ok) throw new Error(`Product catalogue returned HTTP ${response.status}.`);
+        const result = await response.json();
+        const item = result?.status === 1 ? result.product : null;
+        const categoryTag = item?.categories_tags?.filter(Boolean).pop()?.split(":").pop()?.replace(/-/g, " ");
+        const category = categoryTag || item?.categories?.split(",")[0]?.trim() || "";
+        const productName = typeof item?.product_name === "string" ? item.product_name.trim() : "";
+        if (item) {
+          resolvedName = resolvedName || productName;
+          resolvedCategory = resolvedCategory || category;
+          setValues((current) => ({
+            ...current,
+            product_name: current.product_name || productName,
+            category: current.category || category,
+          }));
+          lookupMessage = "Product catalogue details found.";
+        } else {
+          lookupMessage = "No catalogue details found for this code.";
+        }
+      } catch {
+        lookupMessage = "Catalogue lookup unavailable; enter any missing details manually.";
+      } finally {
+        setLookingUpBarcode(false);
+      }
+    }
+
+    const missing = [
+      !resolvedName && "product name",
+      !resolvedCategory && "category",
+      !scanned.unit && !values.unit && "stock unit",
+      !scanned.shelf_life_days && !values.shelf_life_days && "shelf life in days",
+    ].filter(Boolean);
+    const remaining = missing.length ? ` Enter the required ${missing.join(", ")} manually.` : " Check the details before saving.";
+    setScanFeedback(`${lookupMessage || "Scan received."}${remaining}`);
+  }
+
   function submit(event) {
     event.preventDefault();
+    const productName = values.product_name.trim();
+    const category = values.category.trim();
+    const unit = values.unit.trim();
+    const shelfLife = values.shelf_life_days === "" ? null : Number(values.shelf_life_days);
+    if (productName.length < 2 || category.length < 2 || !unit) {
+      setValidationError("Enter a product name, category and stock unit before saving.");
+      return;
+    }
+    if ((!initialProduct && (!Number.isInteger(shelfLife) || shelfLife < 1))
+      || (shelfLife !== null && (!Number.isInteger(shelfLife) || shelfLife < 1))) {
+      setValidationError("Enter a whole-number shelf life of at least 1 day.");
+      return;
+    }
+    setValidationError("");
     onSave({
-      product_name: values.product_name.trim(),
-      category: values.category.trim(),
-      unit: values.unit.trim(),
+      product_name: productName,
+      category,
+      unit,
+      shelf_life_days: shelfLife,
       unit_price: values.unit_price === "" ? 0 : Number(values.unit_price),
       base_daily_demand:
         values.base_daily_demand === "" ? null : Number(values.base_daily_demand),
@@ -84,6 +163,9 @@ function ProductForm({ initialProduct, onCancel, onSave, saving, error }) {
         </div>
 
         <form onSubmit={submit}>
+          {!initialProduct && <BarcodeScanner onScan={handleScan} />}
+          {lookingUpBarcode && <p className="pm-scan-feedback" role="status">Looking up barcode details…</p>}
+          {scanFeedback && <p className="pm-scan-feedback" role="status">{scanFeedback}</p>}
           <div className="pm-form-grid">
             <label className="pm-field pm-field-wide">
               <span>Product name <b>*</b></span>
@@ -97,6 +179,11 @@ function ProductForm({ initialProduct, onCancel, onSave, saving, error }) {
               <span>Barcode</span>
               <input maxLength={80} value={values.barcode} onChange={(event) => update("barcode", event.target.value)} placeholder="Scan or enter barcode" />
               <small>Optional. A barcode must be unique when supplied.</small>
+            </label>
+            <label className="pm-field">
+              <span>Shelf life (days) {!initialProduct && <b>*</b>}</span>
+              <input required={!initialProduct} type="number" min="1" step="1" value={values.shelf_life_days} onChange={(event) => update("shelf_life_days", event.target.value)} placeholder={initialProduct ? "Not recorded" : "e.g. 7"} />
+              <small>Enter the product's maximum shelf life from its manufacturing date.</small>
             </label>
             <label className="pm-field">
               <span>Stock unit <b>*</b></span>
@@ -113,7 +200,7 @@ function ProductForm({ initialProduct, onCancel, onSave, saving, error }) {
             </label>
           </div>
 
-          {error && <div className="pm-form-error" role="alert">{error}</div>}
+          {(validationError || error) && <div className="pm-form-error" role="alert">{validationError || error}</div>}
           <div className="pm-modal-actions">
             <button type="button" className="pm-button pm-button-light" onClick={onCancel} disabled={saving}>Cancel</button>
             <button type="submit" className="pm-button pm-button-primary" disabled={saving}>
@@ -249,7 +336,7 @@ export default function ProductManagement({ products = [], dataLoading = false, 
         <div>
           <span className="pm-eyebrow">MANAGER WORKSPACE / CATALOGUE</span>
           <h2>Product management</h2>
-          <p>Maintain the products your store sells. Add incoming quantities and expiry dates in the Batches section.</p>
+          <p>Maintain reusable product details and shelf life. Track stock quantities and actual expiry dates per batch.</p>
         </div>
         <button type="button" className="pm-button pm-button-primary pm-add-button" onClick={openCreate}><Plus size={17} /> Add product</button>
       </section>
@@ -274,12 +361,13 @@ export default function ProductManagement({ products = [], dataLoading = false, 
           <>
             <div className="pm-desktop-table table-wrap">
               <table>
-                <thead><tr><th>Product</th><th>Barcode</th><th>Stock unit</th><th>Unit price</th><th>Daily demand</th><th className="pm-actions-heading">Actions</th></tr></thead>
+                <thead><tr><th>Product</th><th>Barcode</th><th>Stock unit</th><th>Shelf life</th><th>Unit price</th><th>Daily demand</th><th className="pm-actions-heading">Actions</th></tr></thead>
                 <tbody>{filteredProducts.map((product, index) => (
                   <tr key={productId(product) ?? `${product.product_name}-${index}`}>
                     <td><div className="pm-product-cell"><span className="pm-product-avatar"><Package size={17} /></span><span><strong>{product.product_name || "Unnamed product"}</strong><small>{product.category || "Uncategorised"} · ID {productId(product) ?? "—"}</small></span></div></td>
                     <td>{productBarcode(product) ? <span className="pm-barcode-value"><Barcode size={14} /> {productBarcode(product)}</span> : <span className="pm-muted">Not assigned</span>}</td>
                     <td><span className="pm-unit-pill">{product.unit || "—"}</span></td>
+                    <td>{product.shelf_life_days ? `${product.shelf_life_days} days` : <span className="pm-muted">Not recorded</span>}</td>
                     <td><strong className="pm-price">{formatPrice(product.unit_price)}</strong></td>
                     <td>{product.base_daily_demand ?? "—"}</td>
                     <td><div className="pm-row-actions"><button type="button" className="pm-row-button" onClick={() => openEdit(product)} aria-label={`Edit ${product.product_name}`} title="Edit product"><Pencil size={16} /></button><button type="button" className="pm-row-button danger" onClick={() => { setFormError(""); setDeleteTarget(product); }} aria-label={`Delete ${product.product_name}`} title="Delete product"><Trash2 size={16} /></button></div></td>
@@ -291,7 +379,7 @@ export default function ProductManagement({ products = [], dataLoading = false, 
               {filteredProducts.map((product, index) => (
                 <article className="pm-mobile-card" key={productId(product) ?? `${product.product_name}-${index}`}>
                   <div className="pm-mobile-card-heading"><span className="pm-product-avatar"><Package size={17} /></span><div><strong>{product.product_name || "Unnamed product"}</strong><small>{product.category || "Uncategorised"}</small></div><span className="pm-price">{formatPrice(product.unit_price)}</span></div>
-                  <div className="pm-mobile-details"><span><small>Barcode</small><strong>{productBarcode(product) || "Not assigned"}</strong></span><span><small>Stock unit</small><strong>{product.unit || "—"}</strong></span><span><small>Daily demand</small><strong>{product.base_daily_demand ?? "—"}</strong></span></div>
+                  <div className="pm-mobile-details"><span><small>Barcode</small><strong>{productBarcode(product) || "Not assigned"}</strong></span><span><small>Stock unit</small><strong>{product.unit || "—"}</strong></span><span><small>Shelf life</small><strong>{product.shelf_life_days ? `${product.shelf_life_days} days` : "Not recorded"}</strong></span><span><small>Daily demand</small><strong>{product.base_daily_demand ?? "—"}</strong></span></div>
                   <div className="pm-mobile-actions"><button type="button" className="pm-button pm-button-light" onClick={() => openEdit(product)}><Pencil size={15} /> Edit</button><button type="button" className="pm-button pm-button-danger-light" onClick={() => { setFormError(""); setDeleteTarget(product); }}><Trash2 size={15} /> Delete</button></div>
                 </article>
               ))}

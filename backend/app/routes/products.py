@@ -1,6 +1,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from app.database import engine
 from app.schemas.product import ProductCreate
 from app.auth import get_authenticated_profile, require_role
@@ -32,6 +33,8 @@ def create_product(
                         product_name,
                         category,
                         unit,
+                        barcode,
+                        shelf_life_days,
                         base_daily_demand,
                         unit_price
                     )
@@ -41,6 +44,8 @@ def create_product(
                         :product_name,
                         :category,
                         :unit,
+                        :barcode,
+                        :shelf_life_days,
                         :base_daily_demand,
                         :unit_price
                     )
@@ -50,6 +55,8 @@ def create_product(
                     "product_name": product.product_name,
                     "category": product.category,
                     "unit": product.unit,
+                    "barcode": product.barcode,
+                    "shelf_life_days": product.shelf_life_days,
                     "base_daily_demand": product.base_daily_demand,
                     "unit_price": product.unit_price
                 }
@@ -61,6 +68,11 @@ def create_product(
             "product_name": product.product_name
         }
 
+    except IntegrityError as error:
+        if "uq_products_barcode" in str(error.orig):
+            raise HTTPException(status_code=409, detail="A product with this barcode is already registered")
+        print("Product registration integrity error:", repr(error))
+        raise HTTPException(status_code=409, detail="Product conflicts with an existing database record")
     except Exception as error:
         print("Product registration error:", repr(error))
         raise HTTPException(
@@ -80,6 +92,8 @@ def get_products(profile=Depends(get_authenticated_profile)):
                         product_name,
                         category,
                         unit,
+                        barcode,
+                        shelf_life_days,
                         base_daily_demand,
                         unit_price
                     FROM public.products
@@ -115,6 +129,8 @@ def update_product(
                 SET product_name = :product_name,
                     category = :category,
                     unit = :unit,
+                    barcode = :barcode,
+                    shelf_life_days = :shelf_life_days,
                     base_daily_demand = :base_daily_demand,
                     unit_price = :unit_price
                 WHERE product_id = :product_id
@@ -124,6 +140,11 @@ def update_product(
         return {"message": "Product updated successfully", "product_id": product_id}
     except HTTPException:
         raise
+    except IntegrityError as error:
+        if "uq_products_barcode" in str(error.orig):
+            raise HTTPException(status_code=409, detail="A product with this barcode is already registered")
+        print("Product update integrity error:", repr(error))
+        raise HTTPException(status_code=409, detail="Product conflicts with an existing database record")
     except Exception as error:
         print("Product update error:", repr(error))
         raise HTTPException(status_code=500, detail="Unable to update product")

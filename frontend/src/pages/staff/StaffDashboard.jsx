@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Package, Warehouse, ShoppingCart, CalendarClock } from "lucide-react";
 import StaffLayout from "../layouts/StaffLayout";
-import api, { getBatches, getInventory, getProducts, getStores, getExpiry } from "../../services/api";
+import { getBatches, getInventory, getProducts, getStores, getExpiry } from "../../services/api";
 import "./StaffDashboard.css";
 import StaffInventory from "./StaffInventory";
 import StaffSales from "./StaffSales";
@@ -15,23 +15,17 @@ export default function StaffDashboard() {
 
   async function load() {
     setLoading(true);
-    const results = await Promise.allSettled([
-      api.get("/auth/me"),
-      getInventory(),
-      getBatches(),
-      getProducts(),
-      getStores(),
-      getExpiry(),
-    ]);
-    const profileResult = results[0];
-    if (profileResult.status === "fulfilled") {
-      setProfile(profileResult.value.data);
-      localStorage.setItem("zerowastenet_profile", JSON.stringify(profileResult.value.data));
+    try {
+      const storedProfile = JSON.parse(localStorage.getItem("zerowastenet_profile") || "null");
+      setProfile(storedProfile);
+    } catch {
+      setProfile(null);
     }
+    const results = await Promise.allSettled([getInventory(), getBatches(), getProducts(), getStores(), getExpiry()]);
     const keys = ["inventory", "batches", "products", "stores", "expiry"];
     setData((current) => {
       const next = { ...current };
-      results.slice(1).forEach((result, index) => { next[keys[index]] = result.status === "fulfilled" && Array.isArray(result.value.data) ? result.value.data : []; });
+      results.forEach((result, index) => { next[keys[index]] = result.status === "fulfilled" && Array.isArray(result.value.data) ? result.value.data : []; });
       return next;
     });
     setLoading(false);
@@ -53,7 +47,7 @@ export default function StaffDashboard() {
             <article><ShoppingCart /><div><span>Low stock</span><strong>{loading ? "—" : lowStock}</strong></div></article>
             <article><CalendarClock /><div><span>Expiry alerts</span><strong>{loading ? "—" : nearExpiry}</strong></div></article>
           </section>
-          <section className="staff-panel"><h2>Quick actions</h2><div className="staff-actions"><button onClick={() => setActivePage("inventory")}>View inventory</button><button onClick={() => setActivePage("sales")}>Record sale</button><button onClick={() => setActivePage("sales")}>Scan product QR</button><button onClick={() => setActivePage("expiry")}>Check expiry</button></div></section>
+          <section className="staff-panel"><h2>Quick actions</h2><div className="staff-actions"><button onClick={() => setActivePage("inventory")}>View inventory</button><button onClick={() => setActivePage("sales")}>Record sale</button><button onClick={() => setActivePage("expiry")}>Check expiry</button></div></section>
           <section className="staff-panel staff-account-panel">
             <h2>My staff account</h2>
             <dl>

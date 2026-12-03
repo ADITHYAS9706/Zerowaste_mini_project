@@ -160,3 +160,33 @@
 }
 .mm-heading-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 @media (max-width: 680px) { .mm-heading-actions { display: grid; width: 100%; grid-template-columns: 1fr; } }
+
+.mm-form-grid > .barcode-scanner { grid-column: 1 / -1; margin: 0; }
+.mm-sale-dialog-backdrop { position: fixed; z-index: 450; inset: 0; display: grid; place-items: center; overflow-y: auto; padding: 18px; background: rgba(15, 35, 23, .52); }
+.mm-sale-dialog { width: min(660px, 100%); max-height: min(90vh, 780px); overflow-y: auto; }
+.mm-sale-form-blocker { grid-column: 1 / -1; padding: 10px 12px; border: 1px solid #f0d2d2; border-radius: 8px; background: #fff6f6; color: #a94b4b; font-size: 10px; line-height: 1.5; }
+.mm-receipt-backdrop { position: fixed; z-index: 500; inset: 0; display: grid; place-items: center; overflow-y: auto; padding: 18px; background: rgba(15, 35, 23, .52); }
+.mm-receipt { width: min(440px, 100%); padding: 22px; border: 1px solid #e3ebe5; border-radius: 14px; background: #fff; box-shadow: 0 20px 70px #10281b40; color: #294736; }
+.mm-receipt-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.mm-receipt-header h2 { margin: 5px 0 0; color: #183e2c; font-size: 20px; }
+.mm-receipt-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 19px 0; }
+.mm-receipt-meta > div { display: grid; gap: 4px; min-width: 0; }
+.mm-receipt-meta span, .mm-receipt-line-heading { color: #839388; font-size: 9px; font-weight: 750; text-transform: uppercase; }
+.mm-receipt-meta strong { overflow-wrap: anywhere; color: #385943; font-size: 11px; }
+.mm-receipt-rule { border-top: 1px dashed #cbd9ce; }
+.mm-receipt-line { display: flex; justify-content: space-between; gap: 12px; padding: 13px 0; }
+.mm-receipt-line > div { display: grid; gap: 4px; }
+.mm-receipt-line > strong { white-space: nowrap; }
+.mm-receipt-line small { color: #829187; font-size: 9px; }
+.mm-receipt-total { display: flex; justify-content: space-between; padding: 14px 0; color: #244633; font-size: 14px; font-weight: 800; }
+.mm-receipt-thanks { margin: 4px 0 0; color: #819187; font-size: 10px; text-align: center; }
+.mm-receipt-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; padding-top: 14px; border-top: 1px solid #edf1ed; }
+@media print {
+  @page { margin: 10mm; }
+  body * { visibility: hidden !important; }
+  .mm-receipt-backdrop, .mm-receipt-backdrop * { visibility: visible !important; }
+  .mm-receipt-backdrop { position: fixed; inset: 0; display: block; overflow: visible; padding: 0; background: #fff; }
+  .mm-receipt { width: 75mm; max-width: none; margin: 0 auto; padding: 0; border: 0; border-radius: 0; box-shadow: none; }
+  .mm-receipt-actions, .mm-receipt-close { display: none !important; }
+  .mm-sale-dialog-backdrop { display: none !important; }
+}
