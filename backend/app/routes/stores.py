@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 from supabase import create_client
 from app.auth import get_authenticated_profile
+from app.geospatial import geocode_address, reverse_geocode, route_coordinates
 
 
 # -----------------------------------------
@@ -50,6 +51,12 @@ class StoreRegistration(BaseModel):
     password: str = Field(min_length=8, max_length=128)
     address: str = Field(min_length=3, max_length=500)
     phone: str = Field(min_length=7, max_length=20)
+    city: str | None = Field(default=None, max_length=100)
+    state: str | None = Field(default=None, max_length=100)
+    postal_code: str | None = Field(default=None, max_length=20)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    place_id: str | None = None
 
     @field_validator("store_name", "full_name", "email", "address", "phone")
     @classmethod
@@ -134,6 +141,15 @@ def register_store(registration: StoreRegistration):
         auth_user_id = str(auth_response.user.id)
 
         # 2. Create store and manager profile
+        latitude = registration.latitude
+        longitude = registration.longitude
+        if latitude is None or longitude is None:
+            matches = geocode_address(registration.address)
+            if not matches:
+                raise HTTPException(status_code=400, detail="A valid store location could not be found")
+            latitude = matches[0]["latitude"]
+            longitude = matches[0]["longitude"]
+
         with engine.begin() as connection:
 
             # Generate store ID
@@ -163,8 +179,8 @@ def register_store(registration: StoreRegistration):
                         :store_name,
                         :address,
                         :phone,
-                        NULL,
-                        NULL,
+                        :latitude,
+                        :longitude,
                         'approved',
                         'website',
                         NULL,
@@ -175,7 +191,9 @@ def register_store(registration: StoreRegistration):
                     "store_id": store_id,
                     "store_name": registration.store_name,
                     "address": registration.address,
-                    "phone": registration.phone
+                    "phone": registration.phone,
+                    "latitude": latitude,
+                    "longitude": longitude,
                 }
             )
 
@@ -248,15 +266,19 @@ def get_stores(profile=Depends(get_authenticated_profile)):
             result = connection.execute(
                 text("""
                     SELECT
-                        store_id,
-                        store_name,
-                        address,
-                        latitude,
-                        longitude,
-                        phone
-                    FROM public.stores
-                    WHERE store_id = :store_id
-                    ORDER BY store_id
+                        s.store_id,
+                        s.store_name,
+                        s.address,
+                        s.latitude,
+                        s.longitude,
+                        s.phone,
+                        to_jsonb(s)->>'city' AS city,
+                        to_jsonb(s)->>'state' AS state,
+                        to_jsonb(s)->>'postal_code' AS postal_code,
+                        to_jsonb(s)->>'place_id' AS place_id
+                    FROM public.stores s
+                    WHERE s.store_id = :store_id
+                    ORDER BY s.store_id
                 """),
                 {"store_id": profile["store_id"]}
             )
@@ -286,7 +308,8 @@ def get_stores(profile=Depends(get_authenticated_profile)):
 def get_nearby_stores(
     latitude: float = Query(..., ge=-90, le=90),
     longitude: float = Query(..., ge=-180, le=180),
-    radius_km: float = Query(10, gt=0)
+    radius_km: float = Query(10, gt=0),
+    profile=Depends(get_authenticated_profile),
 ):
 
     try:
@@ -310,6 +333,8 @@ def get_nearby_stores(
         nearby_stores = []
 
         for store in result:
+            if str(store["store_id"]) == str(profile["store_id"]):
+                continue
 
             distance = calculate_distance(
                 latitude,
@@ -356,15 +381,113 @@ class StoreUpdate(BaseModel):
     phone: str | None = Field(default=None, max_length=20)
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
+    city: str | None = Field(default=None, max_length=100)
+    state: str | None = Field(default=None, max_length=100)
+    postal_code: str | None = Field(default=None, max_length=20)
+    place_id: str | None = Field(default=None, max_length=100)
+
+
+@router.get("/discover")
+def discover_stores(profile=Depends(get_authenticated_profile)):
+    try:
+        with engine.connect() as connection:
+            result = connection.execute(text("""
+                SELECT store_id, store_name, address, latitude, longitude, phone
+                FROM public.stores
+                WHERE registration_status = 'approved'
+                   OR registration_status IS NULL
+                ORDER BY store_name
+            """)).mappings().all()
+        return [
+            {
+                **dict(row),
+                "latitude": float(row["latitude"]) if row["latitude"] is not None else None,
+                "longitude": float(row["longitude"]) if row["longitude"] is not None else None,
+            }
+            for row in result
+            if str(row["store_id"]) != str(profile["store_id"])
+        ]
+    except Exception as error:
+        print("Discover stores error:", repr(error))
+        raise HTTPException(status_code=500, detail="Unable to retrieve registered stores")
+
+
+class GeocodeRequest(BaseModel):
+    address: str = Field(min_length=3, max_length=500)
+
+
+@router.post("/geocode")
+def geocode_store_address(request: GeocodeRequest):
+    results = geocode_address(request.address)
+    if not results:
+        raise HTTPException(status_code=404, detail="No matching location was found")
+    return {"results": results}
+
+
+@router.get("/geospatial/route")
+def get_store_route(
+    source_latitude: float = Query(..., ge=-90, le=90),
+    source_longitude: float = Query(..., ge=-180, le=180),
+    destination_latitude: float = Query(..., ge=-90, le=90),
+    destination_longitude: float = Query(..., ge=-180, le=180),
+    profile=Depends(get_authenticated_profile),
+):
+    return route_coordinates(
+        source_latitude,
+        source_longitude,
+        destination_latitude,
+        destination_longitude,
+    )
+
+
+@router.get("/geospatial/reverse")
+def reverse_store_location(
+    latitude: float = Query(..., ge=-90, le=90),
+    longitude: float = Query(..., ge=-180, le=180),
+    profile=Depends(get_authenticated_profile),
+):
+    return reverse_geocode(latitude, longitude)
 
 
 @router.put("/{store_id}")
-def update_store(store_id: str, update: StoreUpdate):
+def update_store(
+    store_id: str,
+    update: StoreUpdate,
+    profile=Depends(get_authenticated_profile),
+):
+    if str(profile["store_id"]) != str(store_id) and profile["role"] != "manager":
+        raise HTTPException(status_code=403, detail="You cannot modify another store")
+    if str(profile["store_id"]) != str(store_id):
+        raise HTTPException(status_code=403, detail="Managers can only modify their assigned store")
     values = update.model_dump(exclude_unset=True)
-    allowed = {"store_name", "address", "phone", "latitude", "longitude"}
+    allowed = {
+        "store_name", "address", "phone", "latitude", "longitude",
+        "city", "state", "postal_code", "place_id",
+    }
     values = {key: value for key, value in values.items() if key in allowed}
     if not values:
         raise HTTPException(status_code=400, detail="Provide at least one field to update")
+
+    try:
+        with engine.connect() as connection:
+            existing_columns = set(connection.execute(text("""
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = 'stores'
+            """)).scalars())
+        optional_columns = {"city", "state", "postal_code", "place_id"}
+        values = {
+            key: value
+            for key, value in values.items()
+            if key not in optional_columns or key in existing_columns
+        }
+    except Exception as error:
+        print("Store location column inspection error:", repr(error))
+        raise HTTPException(status_code=500, detail="Unable to validate store location fields")
+
+    if not values:
+        raise HTTPException(status_code=400, detail="No supported store fields were provided")
 
     assignments = ", ".join(f"{key} = :{key}" for key in values)
     query = text(f"""

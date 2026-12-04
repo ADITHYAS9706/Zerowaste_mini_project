@@ -3,11 +3,12 @@ import math
 from datetime import date, timedelta
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from app.database import engine
+from app.auth import get_authenticated_profile
 
 router = APIRouter(prefix="/redistribution", tags=["Redistribution"])
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -20,6 +21,10 @@ class TransferRequest(BaseModel):
     to_store: str = Field(min_length=1)
     transfer_quantity: int = Field(gt=0)
     notes: str | None = None
+
+
+class TransferDecision(BaseModel):
+    status: str = Field(pattern="^(accepted|rejected|preparing|in_transit|received|completed|cancelled)$")
 
 
 @router.get("/recommendations")
@@ -150,10 +155,14 @@ def get_recommendations():
 
 
 @router.post("/transfers", status_code=201)
-def create_transfer_request(transfer: TransferRequest):
-    if transfer.from_store == transfer.to_store:
+def create_transfer_request(
+    transfer: TransferRequest,
+    profile=Depends(get_authenticated_profile),
+):
+    source_store = str(profile["store_id"])
+    if source_store == transfer.to_store:
         raise HTTPException(status_code=400, detail="Source and destination stores must be different")
-    if transfer.from_store == "EXTERNAL_SUPPLIER":
+    if source_store == "EXTERNAL_SUPPLIER":
         raise HTTPException(status_code=400, detail="External purchases are not internal transfer requests")
     try:
         with engine.begin() as connection:
@@ -164,7 +173,7 @@ def create_transfer_request(transfer: TransferRequest):
             valid_stores = connection.execute(text("""
                 SELECT COUNT(*) FROM public.stores
                 WHERE store_id IN (:from_store, :to_store)
-            """), {"from_store": transfer.from_store, "to_store": transfer.to_store}).scalar_one()
+            """), {"from_store": source_store, "to_store": transfer.to_store}).scalar_one()
             if not valid_product or int(valid_stores) != 2:
                 raise HTTPException(status_code=404, detail="The selected product or store was not found")
             available = connection.execute(text("""
@@ -172,7 +181,7 @@ def create_transfer_request(transfer: TransferRequest):
                 FROM public.inventory_batches
                 WHERE store_id = :from_store AND product_id = :product_id
                   AND expiry_date >= CURRENT_DATE AND quantity_remaining > 0
-            """), {"from_store": transfer.from_store, "product_id": transfer.product_id}).scalar_one()
+            """), {"from_store": source_store, "product_id": transfer.product_id}).scalar_one()
             if int(available or 0) < transfer.transfer_quantity:
                 raise HTTPException(status_code=409, detail=f"Source store currently has only {int(available or 0)} unexpired units")
             result = connection.execute(text("""
@@ -180,7 +189,13 @@ def create_transfer_request(transfer: TransferRequest):
                     (product_id, from_store, to_store, transfer_quantity, status, notes, created_at)
                 VALUES (:product_id, :from_store, :to_store, :transfer_quantity, 'requested', :notes, NOW())
                 RETURNING transfer_id
-            """), transfer.model_dump()).mappings().first()
+            """), {
+                "product_id": transfer.product_id,
+                "from_store": source_store,
+                "to_store": transfer.to_store,
+                "transfer_quantity": transfer.transfer_quantity,
+                "notes": transfer.notes,
+            }).mappings().first()
         return {"message": "Transfer request created", "transfer_id": result["transfer_id"], "status": "requested"}
     except Exception as error:
         print("Create transfer request error:", repr(error))
@@ -188,7 +203,7 @@ def create_transfer_request(transfer: TransferRequest):
 
 
 @router.get("/transfers")
-def get_transfer_requests():
+def get_transfer_requests(profile=Depends(get_authenticated_profile)):
     try:
         with engine.connect() as connection:
             rows = connection.execute(text("""
@@ -200,9 +215,110 @@ def get_transfer_requests():
                 LEFT JOIN public.products p ON p.product_id = t.product_id
                 LEFT JOIN public.stores sf ON sf.store_id = t.from_store
                 LEFT JOIN public.stores st ON st.store_id = t.to_store
+                WHERE t.from_store = :store_id OR t.to_store = :store_id
                 ORDER BY t.created_at DESC
-            """)).mappings().all()
+                """), {"store_id": str(profile["store_id"])}).mappings().all()
         return [dict(row) for row in rows]
     except Exception as error:
         print("Transfer requests error:", repr(error))
         raise HTTPException(status_code=500, detail="Unable to retrieve transfer requests. Apply manager_modules.sql first.")
+
+
+@router.patch("/transfers/{transfer_id}")
+def update_transfer_status(
+    transfer_id: int,
+    decision: TransferDecision,
+    profile=Depends(get_authenticated_profile),
+):
+    try:
+        with engine.begin() as connection:
+            transfer = connection.execute(text("""
+                SELECT transfer_id, from_store, to_store, product_id,
+                       transfer_quantity, status
+                FROM public.redistribution_transfers
+                WHERE transfer_id = :transfer_id
+                FOR UPDATE
+            """), {"transfer_id": transfer_id}).mappings().first()
+            if not transfer:
+                raise HTTPException(status_code=404, detail="Transfer request was not found")
+
+            store_id = str(profile["store_id"])
+            if decision.status in ("accepted", "rejected"):
+                if store_id != str(transfer["to_store"]):
+                    raise HTTPException(status_code=403, detail="Only the destination store can accept or reject this request")
+            elif decision.status in ("preparing", "in_transit", "cancelled"):
+                if store_id != str(transfer["from_store"]):
+                    raise HTTPException(status_code=403, detail="Only the source store can update dispatch status")
+            elif decision.status in ("received", "completed"):
+                if store_id != str(transfer["to_store"]):
+                    raise HTTPException(status_code=403, detail="Only the destination store can confirm receipt")
+
+            if decision.status == "received":
+                if str(transfer["status"]) not in ("in_transit", "received"):
+                    raise HTTPException(status_code=409, detail="The transfer must be in transit before receipt")
+                if str(transfer["status"]) == "received":
+                    raise HTTPException(status_code=409, detail="This receipt has already been confirmed")
+
+                remaining = int(transfer["transfer_quantity"])
+                batches = connection.execute(text("""
+                    SELECT batch_id, batch_code, quantity_remaining,
+                           manufacturing_date, expiry_date
+                    FROM public.inventory_batches
+                    WHERE store_id = :store_id
+                      AND product_id = :product_id
+                      AND expiry_date >= CURRENT_DATE
+                      AND quantity_remaining > 0
+                    ORDER BY expiry_date ASC, batch_id ASC
+                    FOR UPDATE
+                """), {
+                    "store_id": str(transfer["from_store"]),
+                    "product_id": str(transfer["product_id"]),
+                }).mappings().all()
+                available = sum(int(batch["quantity_remaining"]) for batch in batches)
+                if available < remaining:
+                    raise HTTPException(status_code=409, detail="Source stock is no longer sufficient for this transfer")
+
+                next_batch = connection.execute(
+                    text("SELECT nextval('public.batch_id_seq')")
+                ).scalar_one()
+                destination_batch_id = f"B{int(next_batch):05d}"
+                for batch in batches:
+                    if remaining <= 0:
+                        break
+                    used = min(remaining, int(batch["quantity_remaining"]))
+                    connection.execute(text("""
+                        UPDATE public.inventory_batches
+                        SET quantity_remaining = quantity_remaining - :used
+                        WHERE batch_id = :batch_id
+                    """), {"used": used, "batch_id": batch["batch_id"]})
+                    remaining -= used
+
+                connection.execute(text("""
+                    INSERT INTO public.inventory_batches
+                        (batch_id, store_id, product_id, batch_code, quantity_received,
+                         quantity_remaining, manufacturing_date, expiry_date)
+                    VALUES
+                        (:batch_id, :store_id, :product_id, :batch_code, :quantity,
+                         :quantity, :manufacturing_date, :expiry_date)
+                """), {
+                    "batch_id": destination_batch_id,
+                    "store_id": str(transfer["to_store"]),
+                    "product_id": str(transfer["product_id"]),
+                    "batch_code": f"TR-{transfer_id}",
+                    "quantity": int(transfer["transfer_quantity"]),
+                    "manufacturing_date": batches[0]["manufacturing_date"],
+                    "expiry_date": batches[0]["expiry_date"],
+                })
+
+            connection.execute(text("""
+                UPDATE public.redistribution_transfers
+                SET status = :status
+                WHERE transfer_id = :transfer_id
+            """), {"status": decision.status, "transfer_id": transfer_id})
+
+        return {"transfer_id": transfer_id, "status": decision.status}
+    except HTTPException:
+        raise
+    except Exception as error:
+        print("Update transfer status error:", repr(error))
+        raise HTTPException(status_code=500, detail="Unable to update transfer status")

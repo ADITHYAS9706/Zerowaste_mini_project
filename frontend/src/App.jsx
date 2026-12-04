@@ -245,8 +245,8 @@ export default function App() {
         {activePage === "sales" && <SalesManagement products={data.products} stores={data.stores} onRefresh={loadData} />}
         {activePage === "expiry" && <ExpiryManagement />}
         {activePage === "forecast" && <ForecastManagement stores={data.stores} />}
-        {activePage === "redistribution" && <RedistributionManagement />}
-        {activePage === "community" && <CommunityManagement products={data.products} stores={data.stores} batches={data.batches} />}
+        {activePage === "redistribution" && <RedistributionManagement stores={data.stores} />}
+        {activePage === "community" && <CommunityManagement products={data.products} stores={data.stores} batches={data.batches} onNavigate={changePage} />}
         {activePage === "staff" && <StaffManagement stores={data.stores} />}
         {activePage === "settings" && <SettingsManagement stores={data.stores} storesLoading={collectionLoading.stores} onRefresh={loadData} />}
       </Suspense>

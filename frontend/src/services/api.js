@@ -21,6 +21,18 @@ export const getProducts = () => api.get("/products/");
 export const getInventory = () => api.get("/inventory/");
 export const getBatches = () => api.get("/batches/");
 export const getStores = () => api.get("/stores/");
+export const discoverStores = () => api.get("/stores/discover");
+export const geocodeStoreAddress = (address) => api.post("/stores/geocode", { address });
+export const reverseGeocodeStoreLocation = (latitude, longitude) =>
+  api.get("/stores/geospatial/reverse", { params: { latitude, longitude } });
+export const getStoreRoute = (source, destination) => api.get("/stores/geospatial/route", {
+  params: {
+    source_latitude: source.latitude,
+    source_longitude: source.longitude,
+    destination_latitude: destination.latitude,
+    destination_longitude: destination.longitude,
+  },
+});
 export const getSales = (limit = 250) => api.get("/sales/", { params: { limit } });
 export const getExpiry = () => api.get("/expiry/");
 export const getForecast = (storeId) => api.get("/forecast/", { params: storeId ? { store_id: storeId } : {} });
@@ -28,6 +40,10 @@ export const getRedistributionRecommendations = () => api.get("/redistribution/r
 export const getTransferRequests = () => api.get("/redistribution/transfers");
 export const getCommunityOffers = () => api.get("/community/offers");
 export const getCommunityRequests = () => api.get("/community/requests");
+export const getCommunityFeed = (params = {}) => api.get("/community/offers", { params });
+export const getCommunityNotifications = () => api.get("/community/notifications");
+export const markCommunityNotificationRead = (notificationId) => api.patch(`/community/notifications/${notificationId}/read`);
+export const updateCommunityOffer = (offerId, data) => api.patch(`/community/offers/${offerId}`, data);
 export const getStaff = () => api.get("/staff/");
 
 export const createProduct = (data) => api.post("/products/", data);
@@ -39,6 +55,7 @@ export const registerStore = (storeData) => api.post("/stores/register", storeDa
 export const updateStore = (storeId, data) => api.put(`/stores/${encodeURIComponent(storeId)}`, data);
 export const createSale = (data) => api.post("/sales/", data);
 export const createTransferRequest = (data) => api.post("/redistribution/transfers", data);
+export const updateTransferStatus = (transferId, status) => api.patch(`/redistribution/transfers/${transferId}`, { status });
 export const publishCommunityOffer = (data) => api.post("/community/offers", data);
 export const requestCommunityOffer = (offerId, data) => api.post(`/community/offers/${offerId}/requests`, data);
 export const decideCommunityRequest = (requestId, status) => api.patch(`/community/requests/${requestId}`, { status });

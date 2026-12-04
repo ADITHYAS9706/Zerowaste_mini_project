@@ -4,7 +4,8 @@ import {
   Store, User, Mail, Lock, Phone, MapPin, Eye, EyeOff
 } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
-import { registerStore } from "../services/api";
+import { geocodeStoreAddress, registerStore } from "../services/api";
+import StoreMap from "../components/StoreMap";
 import "./Register.css";
 
 export default function Register() {
@@ -17,12 +18,20 @@ export default function Register() {
     password: "",
     phone: "",
     address: "",
+    city: "",
+    state: "",
+    postal_code: "",
+    latitude: "",
+    longitude: "",
+    place_id: "",
   });
 
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [locationResults, setLocationResults] = useState([]);
+  const [locationLoading, setLocationLoading] = useState(false);
 
   const handleChange = (e) => {
     setForm((previous) => ({
@@ -56,6 +65,31 @@ export default function Register() {
       setLoading(false);
     }
   };
+
+  async function searchLocation() {
+    setError("");
+    setLocationLoading(true);
+    try {
+      const parts = [form.address, form.city, form.state, form.postal_code].filter(Boolean);
+      const response = await geocodeStoreAddress(parts.join(", "));
+      const results = Array.isArray(response.data?.results) ? response.data.results : [];
+      setLocationResults(results);
+      if (!results.length) setError("No matching location was found. Refine the address and try again.");
+    } catch (requestError) {
+      setError(requestError?.response?.data?.detail || "Unable to search the store location.");
+    } finally {
+      setLocationLoading(false);
+    }
+  }
+
+  function selectLocation(result) {
+    setForm((previous) => ({
+      ...previous,
+      latitude: String(result.latitude),
+      longitude: String(result.longitude),
+      place_id: result.place_id,
+    }));
+  }
 
   return (
     <main className="register-page">
@@ -155,6 +189,41 @@ export default function Register() {
               required
             />
           </div>
+          <div className="register-location-fields">
+            <label>City
+              <input name="city" value={form.city} onChange={handleChange} placeholder="City" />
+            </label>
+            <label>State
+              <input name="state" value={form.state} onChange={handleChange} placeholder="State" />
+            </label>
+            <label>Postal code
+              <input name="postal_code" value={form.postal_code} onChange={handleChange} placeholder="Postal code" />
+            </label>
+          </div>
+          <button type="button" className="register-location-search" onClick={searchLocation} disabled={locationLoading || !form.address.trim()}>
+            {locationLoading ? "Searching…" : "Search and select location"}
+          </button>
+          {locationResults.length > 0 && (
+            <div className="register-location-results">
+              {locationResults.map((result) => (
+                <button type="button" key={result.place_id} onClick={() => selectLocation(result)}>
+                  <MapPin size={15} />
+                  <span>{result.display_name}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {form.latitude && form.longitude && (
+            <StoreMap
+              source={{
+                store_name: form.store_name || "Selected store",
+                address: form.address,
+                latitude: Number(form.latitude),
+                longitude: Number(form.longitude),
+              }}
+              height={260}
+            />
+          )}
 
           {error && (
             <div className="register-error" role="alert">

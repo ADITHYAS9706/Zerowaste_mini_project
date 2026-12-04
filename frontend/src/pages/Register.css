@@ -174,3 +174,16 @@
   font-size: 13px;
   line-height: 1.5;
 }
+
+.register-location-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.register-location-fields label { display: grid; gap: 5px; color: #52675b; font-size: 11px; font-weight: 700; }
+.register-location-fields input { width: 100%; padding: 9px 10px; border: 1px solid #dfe7e2; border-radius: 8px; }
+.register-location-search { width: 100%; margin-top: 10px; padding: 10px; border: 1px solid #2f7d55; border-radius: 8px; background: #eff8f2; color: #176b45; font-weight: 700; }
+.register-location-results { display: grid; gap: 6px; margin: 10px 0; }
+.register-location-results button { display: flex; align-items: flex-start; gap: 7px; width: 100%; border: 1px solid #dfe7e2; border-radius: 8px; padding: 8px; background: #fff; color: #3f594b; text-align: left; font-size: 11px; }
+@media (max-width: 480px) { .register-location-fields { grid-template-columns: 1fr; } }

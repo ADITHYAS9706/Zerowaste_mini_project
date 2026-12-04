@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Bell,
   ArrowDownRight,
   ArrowLeftRight,
   ArrowUpRight,
@@ -40,14 +41,24 @@ import {
   getForecast,
   getRedistributionRecommendations,
   getSales,
+  discoverStores,
+  geocodeStoreAddress,
+  getStoreRoute,
   getStaff,
   getTransferRequests,
   publishCommunityOffer,
   requestCommunityOffer,
   updateStaffStatus,
   updateStore,
+  updateTransferStatus,
+  reverseGeocodeStoreLocation,
+  getCommunityNotifications,
+  markCommunityNotificationRead,
+  getCommunityFeed,
+  updateCommunityOffer,
 } from "../../services/api";
 import BarcodeScanner from "../../components/BarcodeScanner";
+import StoreMap from "../../components/StoreMap";
 import { parseProductScan } from "../../productScan";
 import "./ManagerModules.css";
 
@@ -336,23 +347,34 @@ export function ForecastManagement({ stores = [] }) {
 }
 
 // ------------------------------ REDISTRIBUTION ------------------------------
-export function RedistributionManagement() {
+export function RedistributionManagement({ stores = [] }) {
   const [data, setData] = useState({ recommendations: [], basis: "" });
   const [transfers, setTransfers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [savingKey, setSavingKey] = useState("");
   const [search, setSearch] = useState("");
   const [transferFilter, setTransferFilter] = useState("all");
+  const [destinations, setDestinations] = useState([]);
+  const [selectedDestination, setSelectedDestination] = useState(null);
+  const [routeData, setRouteData] = useState(null);
+  const [routeError, setRouteError] = useState("");
+  const [radiusMode, setRadiusMode] = useState("nearby");
+  const [radiusKm, setRadiusKm] = useState("25");
   const notice = useMessage();
 
   async function load() {
     setLoading(true);
     notice.clear();
-    const [recommendations, transferRows] = await Promise.allSettled([getRedistributionRecommendations(), getTransferRequests()]);
+    const [recommendations, transferRows, destinationRows] = await Promise.allSettled([
+      getRedistributionRecommendations(),
+      getTransferRequests(),
+      discoverStores(),
+    ]);
     if (recommendations.status === "fulfilled") setData(recommendations.value.data || { recommendations: [] });
     else notice.setError(errorText(recommendations.reason));
     if (transferRows.status === "fulfilled") setTransfers(Array.isArray(transferRows.value.data) ? transferRows.value.data : []);
     else if (recommendations.status === "fulfilled") notice.setError(errorText(transferRows.reason));
+    if (destinationRows.status === "fulfilled") setDestinations(Array.isArray(destinationRows.value.data) ? destinationRows.value.data : []);
     setLoading(false);
   }
   useEffect(() => { load(); }, []);
@@ -381,10 +403,86 @@ export function RedistributionManagement() {
     finally { setSavingKey(""); }
   }
 
+  const sourceStore = stores[0] || null;
+  const visibleDestinations = useMemo(() => {
+    if (radiusMode === "all") return destinations;
+    if (!sourceStore?.latitude || !sourceStore?.longitude) return [];
+    const haversine = (a, b) => {
+      const rad = (value) => value * Math.PI / 180;
+      const dLat = rad(b.latitude - a.latitude);
+      const dLon = rad(b.longitude - a.longitude);
+      const value = Math.sin(dLat / 2) ** 2
+        + Math.cos(rad(a.latitude)) * Math.cos(rad(b.latitude)) * Math.sin(dLon / 2) ** 2;
+      return 6371 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
+    };
+    return destinations.filter((store) =>
+      store.latitude != null && store.longitude != null
+      && haversine(sourceStore, store) <= Number(radiusKm)
+    );
+  }, [destinations, radiusMode, radiusKm, sourceStore]);
+
+  async function selectDestination(store) {
+    setSelectedDestination(store);
+    setRouteData(null);
+    setRouteError("");
+    if (store.latitude == null || store.longitude == null) {
+      setRouteError("Route calculation is unavailable because this store has no registered coordinates.");
+      return;
+    }
+    if (!sourceStore?.latitude || !sourceStore?.longitude) {
+      setRouteError("Your source store has no registered coordinates.");
+      return;
+    }
+    try {
+      const response = await getStoreRoute(sourceStore, store);
+      setRouteData(response.data);
+    } catch (error) {
+      setRouteError(error?.response?.data?.detail || "Road route calculation failed. No route details are available.");
+    }
+  }
+
+  async function updateTransferStatusLocal(row, status) {
+    setSavingKey(`transfer-${row.transfer_id}`);
+    notice.clear();
+    try {
+      await updateTransferStatus(row.transfer_id, status);
+      await load();
+      notice.setMessage(`Transfer ${status === "accepted" ? "accepted" : status.replace("_", " ")}.`);
+    } catch (error) {
+      notice.setError(errorText(error));
+    } finally {
+      setSavingKey("");
+    }
+  }
+
   return <div className="mm-page">
     <PageHeading title="Redistribution" description="Move surplus stock toward stores with projected shortages. Review each suggested source, destination and quantity before creating a transfer request." icon={ArrowLeftRight} action={<button type="button" className="mm-button light" onClick={load} disabled={loading}><RefreshCw size={15} /> Recalculate</button>} />
     <Notice {...notice} onDismiss={notice.clear} />
     <div className="mm-inline-warning"><AlertTriangle size={18} /><div><strong>Recommendations are decision support, not completed stock movements.</strong><span>Creating an internal transfer request records the proposal. The current workflow does not fulfil or deduct stock automatically.</span></div></div>
+    <section className="mm-panel">
+      <div className="mm-panel-heading">
+        <div><h3>Store map and destination</h3><p>{sourceStore ? `Source: ${sourceStore.store_name} · ${sourceStore.address || "Address unavailable"}` : "Your assigned store could not be loaded."}</p></div>
+        <label className="mm-select-field mm-compact-select">Discovery<select value={radiusMode} onChange={(event) => setRadiusMode(event.target.value)}><option value="nearby">Nearby stores</option><option value="all">All registered stores</option></select></label>
+      </div>
+      {radiusMode === "nearby" && <label className="mm-radius-field">Radius (km)<input type="number" min="1" max="500" value={radiusKm} onChange={(event) => setRadiusKm(event.target.value)} /></label>}
+      <StoreMap source={sourceStore} stores={visibleDestinations} selectedStore={selectedDestination} routeGeometry={routeData?.geometry} onSelectStore={selectDestination} loading={loading} height={380} />
+      {selectedDestination && <div className="mm-route-summary">
+        <div><strong>{selectedDestination.store_name}</strong><span>{selectedDestination.address || "Address unavailable"} · {selectedDestination.store_id}</span></div>
+        {routeData ? <>
+          <div><span>Road distance</span><strong>{routeData.distance_km} km</strong></div>
+          <div><span>Estimated duration</span><strong>{Math.round(routeData.duration_minutes)} min</strong></div>
+          <div><span>Estimated transport cost</span><strong>{currency(routeData.distance_km * Number(import.meta.env.VITE_TRANSPORT_COST_PER_KM || 12))} est.</strong></div>
+        </> : <span className="mm-muted">{routeError || "Select a destination to calculate a route."}</span>}
+      </div>}
+      {visibleDestinations.length > 0 && <div className="mm-store-card-grid">
+        {visibleDestinations.map((store) => <article key={store.store_id} className={`mm-store-card ${String(selectedDestination?.store_id) === String(store.store_id) ? "selected" : ""}`}>
+          <div><strong>{store.store_name}</strong><span>{store.store_id}</span></div>
+          <p>{store.address || "Address unavailable"}</p>
+          {store.latitude == null || store.longitude == null ? <small>Coordinates unavailable</small> : <small>Registered location available</small>}
+          <button type="button" className="mm-button small primary" onClick={() => selectDestination(store)}>Select store</button>
+        </article>)}
+      </div>}
+    </section>
     <section className="mm-stat-grid">
       <StatCard label="Internal transfer options" value={loading ? "—" : number(internal.length)} note="A surplus store can cover a shortage" icon={ArrowLeftRight} />
       <StatCard label="External purchase needs" value={loading ? "—" : number(purchases.length)} note="No suitable donor stock found" icon={ShoppingCart} tone="orange" />
@@ -417,14 +515,25 @@ export function RedistributionManagement() {
         { key: "transfer_id", label: "Request" }, { key: "product_name", label: "Product" }, { key: "from_store_name", label: "From" },
         { key: "to_store_name", label: "To" }, { key: "transfer_quantity", label: "Quantity" }, { key: "status", label: "Status", render: (row) => <StatusTag status={row.status} /> },
         { key: "created_at", label: "Created", render: (row) => dateLabel(row.created_at) },
+        { key: "actions", label: "Workflow", render: (row) => <div className="mm-row-actions">
+          {row.status === "requested" && <>
+            <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(row, "accepted")}>Accept</button>
+            <button type="button" className="mm-button small danger" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(row, "rejected")}>Reject</button>
+          </>}
+          {row.status === "accepted" && <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(row, "preparing")}>Prepare</button>}
+          {row.status === "preparing" && <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(row, "in_transit")}>Dispatch</button>}
+          {row.status === "in_transit" && <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(row, "received")}>Confirm receipt</button>}
+        </div> },
       ]} />}
     </section>
   </div>;
 }
 
 // ------------------------------ COMMUNITY ------------------------------
-export function CommunityManagement({ products = [], stores = [], batches = [] }) {
+export function LegacyCommunityManagement({ products = [], stores = [], batches = [] }) {
   const [offers, setOffers] = useState([]); const [requests, setRequests] = useState([]); const [loading, setLoading] = useState(true);
+  const [communityStores, setCommunityStores] = useState([]);
+  const [selectedCommunityStore, setSelectedCommunityStore] = useState(null);
   const [showOffer, setShowOffer] = useState(false); const [requestOffer, setRequestOffer] = useState(null);
   const [offerValues, setOfferValues] = useState({ store_id: stores[0]?.store_id || "", product_id: products[0]?.product_id || "", batch_id: "", quantity_available: "1", unit_price: "0", pickup_deadline: "", notes: "" });
   const [requestValues, setRequestValues] = useState({ requesting_store_id: stores.find((store) => store.store_id !== requestOffer?.store_id)?.store_id || "", quantity_requested: "1", message: "" });
@@ -433,11 +542,16 @@ export function CommunityManagement({ products = [], stores = [], batches = [] }
   const [requestSearch, setRequestSearch] = useState("");
   async function load() {
     setLoading(true); notice.clear();
-    const [offerResponse, requestResponse] = await Promise.allSettled([getCommunityOffers(), getCommunityRequests()]);
+    const [offerResponse, requestResponse, storeResponse] = await Promise.allSettled([
+      getCommunityOffers(),
+      getCommunityRequests(),
+      discoverStores(),
+    ]);
     if (offerResponse.status === "fulfilled") setOffers(Array.isArray(offerResponse.value.data) ? offerResponse.value.data : []);
     else notice.setError(errorText(offerResponse.reason));
     if (requestResponse.status === "fulfilled") setRequests(Array.isArray(requestResponse.value.data) ? requestResponse.value.data : []);
     else if (offerResponse.status === "fulfilled") notice.setError(errorText(requestResponse.reason));
+    if (storeResponse.status === "fulfilled") setCommunityStores(Array.isArray(storeResponse.value.data) ? storeResponse.value.data : []);
     setLoading(false);
   }
   useEffect(() => { load(); }, []);
@@ -474,6 +588,21 @@ export function CommunityManagement({ products = [], stores = [], batches = [] }
   return <div className="mm-page">
     <PageHeading title="Store community" description="Share surplus or near-expiry stock with other stores. Review purchase interest and contact the requesting store directly." icon={Store} action={<div className="mm-heading-actions"><button className="mm-button light" type="button" onClick={load} disabled={loading}><RefreshCw size={15} /> Refresh</button><button className="mm-button primary" type="button" onClick={() => setShowOffer((open) => !open)}><Plus size={16} /> Share stock</button></div>} />
     <Notice {...notice} onDismiss={notice.clear} />
+    <section className="mm-panel">
+      <div className="mm-panel-heading"><div><h3>Community store map</h3><p>Browse registered stores geographically and open their community offers.</p></div></div>
+      <StoreMap
+        source={stores[0] || null}
+        stores={communityStores}
+        selectedStore={selectedCommunityStore}
+        onSelectStore={setSelectedCommunityStore}
+        loading={loading}
+        height={360}
+      />
+      {selectedCommunityStore && <div className="mm-route-summary">
+        <div><strong>{selectedCommunityStore.store_name}</strong><span>{selectedCommunityStore.store_id} · {selectedCommunityStore.address || "Address unavailable"}</span></div>
+        <button type="button" className="mm-button small primary" onClick={() => setOfferSearch(selectedCommunityStore.store_name || "")}>View offers</button>
+      </div>}
+    </section>
     {showOffer && <section className="mm-panel mm-form-panel"><div className="mm-panel-heading"><div><h3>Publish surplus stock</h3><p>Choose a batch with remaining quantity and set the quantity available to other stores.</p></div><button className="mm-close" type="button" onClick={() => setShowOffer(false)}>×</button></div>
       <form className="mm-form-grid" onSubmit={publish}>
         <label>Offering store<select required value={offerValues.store_id} onChange={(event) => setOfferValues((v) => ({ ...v, store_id: event.target.value, batch_id: "" }))}><option value="">Select store</option>{stores.map((store) => <option key={store.store_id} value={store.store_id}>{store.store_name}</option>)}</select></label>
@@ -524,6 +653,255 @@ export function CommunityManagement({ products = [], stores = [], batches = [] }
       ]} />}
     </section>
     <p className="mm-footnote">Community persistence requires the one-time SQL migration in <code>backend/sql/manager_modules.sql</code>.</p>
+  </div>;
+}
+
+export function CommunityManagement({ products = [], stores = [], batches = [], onNavigate = () => {} }) {
+  const [offers, setOffers] = useState([]);
+  const [requests, setRequests] = useState([]);
+  const [notifications, setNotifications] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [showOffer, setShowOffer] = useState(false);
+  const [interestOffer, setInterestOffer] = useState(null);
+  const [notificationOpen, setNotificationOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [category, setCategory] = useState("all");
+  const [transferType, setTransferType] = useState("all");
+  const [listingStatus, setListingStatus] = useState("available");
+  const [sort, setSort] = useState("latest");
+  const [offerValues, setOfferValues] = useState({
+    product_id: products[0]?.product_id || "",
+    batch_id: "",
+    quantity_available: "1",
+    unit: "kg",
+    transfer_type: "for_sale",
+    unit_price: "0",
+    pickup_deadline: "",
+    description: "",
+  });
+  const [interestQuantity, setInterestQuantity] = useState("1");
+  const [interestMessage, setInterestMessage] = useState("");
+  const notice = useMessage();
+
+  async function load() {
+    setLoading(true);
+    notice.clear();
+    try {
+      const [feed, interestRows, notificationRows] = await Promise.all([
+        getCommunityFeed({
+          search: search.trim() || undefined,
+          category: category !== "all" ? category : undefined,
+          transfer_type: transferType !== "all" ? transferType : undefined,
+          listing_status: listingStatus,
+          sort,
+        }),
+        getCommunityRequests(),
+        getCommunityNotifications(),
+      ]);
+      setOffers(Array.isArray(feed.data) ? feed.data : []);
+      setRequests(Array.isArray(interestRows.data) ? interestRows.data : []);
+      setNotifications(Array.isArray(notificationRows.data) ? notificationRows.data : []);
+    } catch (error) {
+      notice.setError(errorText(error));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => { load(); }, [search, category, transferType, listingStatus, sort]);
+  useEffect(() => {
+    if (!offerValues.product_id && products[0]) {
+      setOfferValues((current) => ({ ...current, product_id: products[0].product_id }));
+    }
+  }, [products]);
+  useEffect(() => {
+    const firstBatch = batches.find((batch) =>
+      String(batch.product_id) === String(offerValues.product_id)
+      && (!stores[0] || String(batch.store_id) === String(stores[0].store_id))
+      && Number(batch.quantity_remaining) > 0
+    );
+    setOfferValues((current) => ({
+      ...current,
+      batch_id: current.batch_id || firstBatch?.batch_id || "",
+      unit: products.find((product) => String(product.product_id) === String(offerValues.product_id))?.unit || current.unit,
+    }));
+  }, [batches, offerValues.product_id, products, stores]);
+  useEffect(() => {
+    const timer = window.setInterval(async () => {
+      try {
+        const response = await getCommunityNotifications();
+        setNotifications(Array.isArray(response.data) ? response.data : []);
+      } catch {
+        // Keep the last successfully loaded notifications visible.
+      }
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const availableBatches = batches.filter((batch) =>
+    String(batch.product_id) === String(offerValues.product_id)
+    && (!stores[0] || String(batch.store_id) === String(stores[0].store_id))
+    && Number(batch.quantity_remaining) > 0
+  );
+  const categories = ["all", ...Array.from(new Set(products.map((product) => product.category).filter(Boolean)))];
+  const unreadCount = notifications.filter((notification) => !notification.is_read).length;
+  const submittedRequests = requests.filter((request) =>
+    String(request.requesting_store_id) === String(stores[0]?.store_id)
+  );
+
+  async function publish(event) {
+    event.preventDefault();
+    setSaving(true);
+    notice.clear();
+    try {
+      await publishCommunityOffer({
+        product_id: offerValues.product_id,
+        batch_id: offerValues.batch_id,
+        quantity_available: Number(offerValues.quantity_available),
+        unit: offerValues.unit,
+        transfer_type: offerValues.transfer_type,
+        unit_price: offerValues.transfer_type === "free" ? 0 : Number(offerValues.unit_price),
+        pickup_deadline: offerValues.pickup_deadline || null,
+        description: offerValues.description || null,
+        notes: offerValues.description || null,
+      });
+      setShowOffer(false);
+      await load();
+      notice.setMessage("Product offer published to the global community.");
+    } catch (error) {
+      notice.setError(errorText(error));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function submitInterest(event) {
+    event.preventDefault();
+    if (!interestOffer) return;
+    setSaving(true);
+    notice.clear();
+    try {
+      await requestCommunityOffer(interestOffer.offer_id, {
+        quantity_requested: Number(interestQuantity),
+        message: interestMessage || null,
+      });
+      setInterestOffer(null);
+      setInterestQuantity("1");
+      setInterestMessage("");
+      await load();
+      notice.setMessage(`Interest request sent to ${interestOffer.store_name}.`);
+    } catch (error) {
+      notice.setError(errorText(error));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function deactivateOffer(offer) {
+    if (!window.confirm("Mark this product listing unavailable?")) return;
+    setSaving(true);
+    notice.clear();
+    try {
+      await updateCommunityOffer(offer.offer_id, { listing_status: "unavailable" });
+      await load();
+      notice.setMessage("Product listing marked unavailable.");
+    } catch (error) {
+      notice.setError(errorText(error));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function openNotification(notification) {
+    await markCommunityNotificationRead(notification.notification_id).catch(() => {});
+    setNotificationOpen(false);
+    if (notification.interest_id) {
+      localStorage.setItem("zerowastenet_interest_request_id", String(notification.interest_id));
+      onNavigate("redistribution");
+    }
+  }
+
+  return <div className="mm-page mm-community-page">
+    <PageHeading title="Store Community" description="Discover. Share. Redistribute." icon={Store}
+      action={<div className="mm-community-actions">
+        <div className="mm-notification-wrap">
+          <button type="button" className="mm-notification-button" aria-label={`${unreadCount} unread notifications`} onClick={() => setNotificationOpen((open) => !open)}>
+            <Bell size={18} />{unreadCount > 0 && <span>{unreadCount}</span>}
+          </button>
+          {notificationOpen && <div className="mm-notification-panel">
+            <div className="mm-notification-heading"><strong>Notifications</strong><span>{unreadCount} unread</span></div>
+            {notifications.length === 0 ? <div className="mm-empty"><strong>No notifications</strong><span>Interest requests will appear here.</span></div> : notifications.map((notification) => <article className={notification.is_read ? "" : "unread"} key={notification.notification_id}>
+              <strong>{notification.title}</strong>
+              <p>{notification.body}</p>
+              <small>{dateLabel(notification.created_at)}</small>
+              {notification.interest_id && <button type="button" className="mm-button small primary" onClick={() => openNotification(notification)}>View request</button>}
+            </article>)}
+          </div>}
+        </div>
+        <button type="button" className="mm-button primary" onClick={() => setShowOffer(true)}><Plus size={16} /> Share Product</button>
+      </div>}
+    />
+    <Notice {...notice} onDismiss={notice.clear} />
+    <section className="mm-community-toolbar">
+      <label className="mm-search mm-community-search"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search product, category, store or city" /></label>
+      <label className="mm-select-field">Category<select value={category} onChange={(event) => setCategory(event.target.value)}>{categories.map((item) => <option key={item} value={item}>{item === "all" ? "All categories" : item}</option>)}</select></label>
+      <label className="mm-select-field">Transfer<select value={transferType} onChange={(event) => setTransferType(event.target.value)}><option value="all">All products</option><option value="free">Free Transfer</option><option value="for_sale">For Sale</option></select></label>
+      <label className="mm-select-field">Availability<select value={listingStatus} onChange={(event) => setListingStatus(event.target.value)}><option value="available">Available</option><option value="all">All statuses</option></select></label>
+      <label className="mm-select-field">Sort<select value={sort} onChange={(event) => setSort(event.target.value)}><option value="latest">Latest posts</option><option value="lowest_price">Lowest price</option><option value="highest_quantity">Highest quantity</option><option value="earliest_expiry">Earliest expiry</option></select></label>
+    </section>
+    {showOffer && <section className="mm-panel mm-form-panel">
+      <div className="mm-panel-heading"><div><h3>Share a product</h3><p>Publish surplus inventory without changing physical stock.</p></div><button type="button" className="mm-close" onClick={() => setShowOffer(false)}>×</button></div>
+      <form className="mm-form-grid" onSubmit={publish}>
+        <label>Product<select required value={offerValues.product_id} onChange={(event) => setOfferValues((v) => ({ ...v, product_id: event.target.value, batch_id: "" }))}><option value="">Select product</option>{products.map((product) => <option key={product.product_id} value={product.product_id}>{product.product_name}</option>)}</select></label>
+        <label>Batch<select required value={offerValues.batch_id} onChange={(event) => setOfferValues((v) => ({ ...v, batch_id: event.target.value }))}><option value="">Select batch</option>{availableBatches.map((batch) => <option key={batch.batch_id} value={batch.batch_id}>{batch.batch_code} · {batch.quantity_remaining} remaining · expires {dateLabel(batch.expiry_date)}</option>)}</select></label>
+        <label>Quantity to share<input type="number" required min="1" max={availableBatches.find((batch) => String(batch.batch_id) === String(offerValues.batch_id))?.quantity_remaining || undefined} value={offerValues.quantity_available} onChange={(event) => setOfferValues((v) => ({ ...v, quantity_available: event.target.value }))} /></label>
+        <label>Unit<input required value={offerValues.unit} onChange={(event) => setOfferValues((v) => ({ ...v, unit: event.target.value }))} /></label>
+        <label>Transfer type<select value={offerValues.transfer_type} onChange={(event) => setOfferValues((v) => ({ ...v, transfer_type: event.target.value }))}><option value="for_sale">For Sale</option><option value="free">Free Transfer</option></select></label>
+        <label>Price per unit (₹)<input type="number" required={offerValues.transfer_type === "for_sale"} disabled={offerValues.transfer_type === "free"} min="0" step="0.01" value={offerValues.transfer_type === "free" ? "0" : offerValues.unit_price} onChange={(event) => setOfferValues((v) => ({ ...v, unit_price: event.target.value }))} /></label>
+        <label>Expiry date<input type="date" readOnly value={availableBatches.find((batch) => String(batch.batch_id) === String(offerValues.batch_id))?.expiry_date?.slice(0, 10) || ""} /></label>
+        <label>Pickup deadline<input type="date" value={offerValues.pickup_deadline} onChange={(event) => setOfferValues((v) => ({ ...v, pickup_deadline: event.target.value }))} /></label>
+        <label className="wide">Description<textarea rows="3" value={offerValues.description} onChange={(event) => setOfferValues((v) => ({ ...v, description: event.target.value }))} placeholder="Describe the product or collection details" /></label>
+        <div className="mm-form-actions"><button type="button" className="mm-button light" onClick={() => setShowOffer(false)}>Cancel</button><button type="submit" className="mm-button primary" disabled={saving || !offerValues.batch_id}>{saving ? "Publishing…" : "Publish listing"}</button></div>
+      </form>
+    </section>}
+    {interestOffer && <section className="mm-panel mm-form-panel">
+      <div className="mm-panel-heading"><div><h3>Interested in {interestOffer.product_name}</h3><p>Send an interest request to {interestOffer.store_name}. This does not reserve or transfer stock.</p></div><button type="button" className="mm-close" onClick={() => setInterestOffer(null)}>×</button></div>
+      <form className="mm-form-grid" onSubmit={submitInterest}>
+        <label>Requested quantity<input type="number" required min="1" max={interestOffer.quantity_available} value={interestQuantity} onChange={(event) => setInterestQuantity(event.target.value)} /></label>
+        <label>Available quantity<input readOnly value={`${interestOffer.quantity_available} ${interestOffer.unit || ""}`} /></label>
+        <label className="wide">Message<textarea rows="3" value={interestMessage} onChange={(event) => setInterestMessage(event.target.value)} placeholder="Optional quantity or pickup details" /></label>
+        <div className="mm-form-actions"><button type="button" className="mm-button light" onClick={() => setInterestOffer(null)}>Cancel</button><button type="submit" className="mm-button primary" disabled={saving}>{saving ? "Sending…" : "Send interest"}</button></div>
+      </form>
+    </section>}
+    {loading ? <LoadingLine text="Loading community posts…" /> : offers.length === 0 ? <section className="mm-panel"><EmptyState title="No product posts found" detail="Try clearing filters or publishing a product." /></section> : <section className="mm-community-feed">
+      {offers.map((offer) => {
+        const ownListing = String(offer.store_id) === String(stores[0]?.store_id);
+        const activeRequest = requests.find((request) => String(request.offer_id) === String(offer.offer_id));
+        return <article className="mm-community-card" key={offer.offer_id}>
+          <div className="mm-community-card-head"><div><strong>{offer.store_name || "Registered store"}</strong><span>{offer.city || "City unavailable"} · {offer.address || "Address unavailable"}</span></div><div className="mm-community-statuses"><StatusTag status={offer.listing_status || "available"} /><StatusTag status={offer.transfer_type === "free" ? "free" : "for_sale"} /></div></div>
+          <div className="mm-community-card-body"><h3>{offer.product_name || "Product"}</h3><dl>
+            <div><dt>Category</dt><dd>{offer.category || "Other"}</dd></div>
+            <div><dt>Available</dt><dd>{offer.quantity_available} {offer.unit || ""}</dd></div>
+            <div><dt>Price</dt><dd>{offer.transfer_type === "free" ? "Free transfer" : `${currency(offer.unit_price)} / ${offer.unit || "unit"}`}</dd></div>
+            <div><dt>Expiry</dt><dd>{dateLabel(offer.expiry_date)}</dd></div>
+          </dl>{offer.description && <p>{offer.description}</p>}</div>
+          <div className="mm-community-card-actions">
+            {ownListing ? <button type="button" className="mm-button light" onClick={() => deactivateOffer(offer)}>Mark unavailable</button> : activeRequest ? <button type="button" className="mm-button light" disabled>Interest: {activeRequest.status}</button> : <button type="button" className="mm-button primary" onClick={() => { setInterestOffer(offer); setInterestQuantity("1"); }}>Interested</button>}
+          </div>
+        </article>;
+      })}
+    </section>}
+    {submittedRequests.length > 0 && <section className="mm-panel">
+      <div className="mm-panel-heading"><div><h3>Submitted interest requests</h3><p>Track requests sent to other stores.</p></div></div>
+      <DataTable rows={submittedRequests} emptyTitle="No submitted interest" emptyDetail="Interest requests will appear here." columns={[
+        { key: "product_name", label: "Product" },
+        { key: "offering_store_name", label: "Store" },
+        { key: "quantity_requested", label: "Requested" },
+        { key: "status", label: "Status", render: (row) => <StatusTag status={row.status} /> },
+        { key: "created_at", label: "Sent", render: (row) => dateLabel(row.created_at) },
+      ]} />
+    </section>}
   </div>;
 }
 
@@ -660,18 +1038,123 @@ export function StaffManagement({ stores = [] }) {
 
 // ------------------------------ SETTINGS ------------------------------
 export function SettingsManagement({ stores = [], storesLoading = false, onRefresh = () => {} }) {
-  const [storeId, setStoreId] = useState(stores[0]?.store_id || ""); const [values, setValues] = useState({ store_name: "", address: "", phone: "", latitude: "", longitude: "" });
+  const [storeId, setStoreId] = useState(stores[0]?.store_id || "");
+  const [values, setValues] = useState({
+    store_name: "",
+    address: "",
+    city: "",
+    state: "",
+    postal_code: "",
+    phone: "",
+    latitude: "",
+    longitude: "",
+    selected_address: "",
+    place_id: "",
+  });
   const [saving, setSaving] = useState(false); const notice = useMessage();
+  const [locationResults, setLocationResults] = useState([]);
+  const [locationLoading, setLocationLoading] = useState(false);
   const selected = stores.find((store) => String(store.store_id) === String(storeId));
   useEffect(() => {
     if (!storeId && stores[0]) setStoreId(stores[0].store_id);
   }, [storeId, stores]);
   useEffect(() => {
-    if (selected) setValues({ store_name: selected.store_name || "", address: selected.address || "", phone: selected.phone || "", latitude: selected.latitude ?? "", longitude: selected.longitude ?? "" });
+    if (selected) setValues({
+      store_name: selected.store_name || "",
+      address: selected.address || "",
+      city: selected.city || "",
+      state: selected.state || "",
+      postal_code: selected.postal_code || "",
+      phone: selected.phone || "",
+      latitude: selected.latitude ?? "",
+      longitude: selected.longitude ?? "",
+      selected_address: selected.address || "",
+      place_id: selected.place_id || "",
+    });
   }, [storeId, stores]);
+  async function searchLocation() {
+    if (!values.address.trim()) return;
+    setLocationLoading(true); notice.clear();
+    try {
+      const response = await geocodeStoreAddress(values.address);
+      setLocationResults(Array.isArray(response.data?.results) ? response.data.results : []);
+      if (!response.data?.results?.length) notice.setError("No matching location was found.");
+    } catch (error) {
+      notice.setError(errorText(error));
+    } finally {
+      setLocationLoading(false);
+    }
+  }
+  function chooseLocationResult(result) {
+    const address = result.address || {};
+    setLocationResults([]);
+    setValues((current) => ({
+      ...current,
+      latitude: String(result.latitude),
+      longitude: String(result.longitude),
+      selected_address: result.display_name || current.address,
+      address: current.address || result.display_name || "",
+      city: address.city || address.town || address.village || current.city,
+      state: address.state || current.state,
+      postal_code: address.postcode || current.postal_code,
+      place_id: result.place_id,
+    }));
+  }
+  async function selectMapPosition(position) {
+    const [latitude, longitude] = position;
+    setValues((current) => ({ ...current, latitude: String(latitude), longitude: String(longitude) }));
+    try {
+      const response = await reverseGeocodeStoreLocation(latitude, longitude);
+      const address = response.data?.address || {};
+      setValues((current) => ({
+        ...current,
+        selected_address: response.data?.display_name || current.selected_address,
+        address: response.data?.display_name || current.address,
+        city: address.city || address.town || address.village || current.city,
+        state: address.state || current.state,
+        postal_code: address.postcode || current.postal_code,
+        place_id: response.data?.place_id || current.place_id,
+      }));
+    } catch {
+      // Coordinates remain usable if reverse geocoding is unavailable.
+    }
+  }
+  function useCurrentLocation() {
+    if (!navigator.geolocation) {
+      notice.setError("This browser does not support current-location access.");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => selectMapPosition([coords.latitude, coords.longitude]),
+      () => notice.setError("Current location could not be obtained. Search or select the location manually."),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
+    );
+  }
   async function submit(event) {
     event.preventDefault(); if (!selected) return; setSaving(true); notice.clear();
-    const payload = { store_name: values.store_name, address: values.address, phone: values.phone, latitude: values.latitude === "" ? null : Number(values.latitude), longitude: values.longitude === "" ? null : Number(values.longitude) };
+    if (!values.address.trim()) {
+      setSaving(false);
+      notice.setError("Enter or select a valid store address.");
+      return;
+    }
+    const latitude = values.latitude === "" ? null : Number(values.latitude);
+    const longitude = values.longitude === "" ? null : Number(values.longitude);
+    if (latitude === null || longitude === null || !Number.isFinite(latitude) || !Number.isFinite(longitude) || latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+      setSaving(false);
+      notice.setError("Search or select a valid location on the map before saving.");
+      return;
+    }
+    const payload = {
+      store_name: values.store_name,
+      address: values.selected_address || values.address,
+      phone: values.phone,
+      city: values.city || null,
+      state: values.state || null,
+      postal_code: values.postal_code || null,
+      place_id: values.place_id || null,
+      latitude,
+      longitude,
+    };
     try { await updateStore(storeId, payload); notice.setMessage("Store settings updated."); await onRefresh(); }
     catch (error) { notice.setError(errorText(error)); }
     finally { setSaving(false); }
@@ -686,8 +1169,23 @@ export function SettingsManagement({ stores = [], storesLoading = false, onRefre
         <label>Store name<input required minLength="2" value={values.store_name} onChange={(event) => setValues((v) => ({ ...v, store_name: event.target.value }))} /></label>
         <label>Phone<input value={values.phone} onChange={(event) => setValues((v) => ({ ...v, phone: event.target.value }))} /></label>
         <label className="wide">Address<textarea required minLength="3" rows="3" value={values.address} onChange={(event) => setValues((v) => ({ ...v, address: event.target.value }))} /></label>
+        <label>City<input value={values.city} onChange={(event) => setValues((v) => ({ ...v, city: event.target.value }))} /></label>
+        <label>State<input value={values.state} onChange={(event) => setValues((v) => ({ ...v, state: event.target.value }))} /></label>
+        <label>Postal code<input value={values.postal_code} onChange={(event) => setValues((v) => ({ ...v, postal_code: event.target.value }))} /></label>
+        <div className="mm-location-actions wide">
+          <button type="button" className="mm-button light" onClick={searchLocation} disabled={locationLoading || !values.address.trim()}>{locationLoading ? "Searching…" : "Search address"}</button>
+          <button type="button" className="mm-button light" onClick={useCurrentLocation}>Use my current location</button>
+        </div>
+        {locationResults.length > 0 && <div className="mm-location-results wide">{locationResults.map((result) => <button type="button" key={result.place_id} onClick={() => chooseLocationResult(result)}><strong>{result.display_name}</strong></button>)}</div>}
         <label>Latitude<input type="number" min="-90" max="90" step="any" value={values.latitude} onChange={(event) => setValues((v) => ({ ...v, latitude: event.target.value }))} /></label>
         <label>Longitude<input type="number" min="-180" max="180" step="any" value={values.longitude} onChange={(event) => setValues((v) => ({ ...v, longitude: event.target.value }))} /></label>
+        {values.selected_address && <div className="wide mm-selected-address"><strong>Selected address</strong><span>{values.selected_address}</span></div>}
+        <div className="wide"><StoreMap
+          source={values.latitude !== "" && values.longitude !== "" ? { ...selected, latitude: Number(values.latitude), longitude: Number(values.longitude) } : { ...selected, latitude: null, longitude: null }}
+          onSelectLocation={selectMapPosition}
+          draggableLocation
+          height={300}
+        /></div>
         <div className="mm-form-actions"><button type="submit" className="mm-button primary" disabled={saving}>{saving ? "Saving…" : "Save settings"}</button></div>
       </form>}
     </section>

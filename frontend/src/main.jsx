@@ -1,5 +1,6 @@
 
 import { StrictMode } from "react";
+import "leaflet/dist/leaflet.css";
 import { createRoot } from "react-dom/client";
 import {
   BrowserRouter,
@@ -9,6 +10,7 @@ import {
 } from "react-router-dom";
 
 import "./index.css";
+import "leaflet/dist/leaflet.css";
 import App from "./App";
 import Login from "./pages/Login";
 import Register from "./pages/Register";
