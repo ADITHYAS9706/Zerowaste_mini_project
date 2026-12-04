@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Barcode, Camera, Square } from "lucide-react";
+import { DecodeHintType } from "@zxing/library";
 import "./BarcodeScanner.css";
 
 export default function BarcodeScanner({ onScan, buttonLabel = "Scan barcode or QR" }) {
@@ -39,13 +40,16 @@ export default function BarcodeScanner({ onScan, buttonLabel = "Scan barcode or 
       }
 
       const { BrowserMultiFormatReader } = await import("@zxing/browser");
-      const reader = new BrowserMultiFormatReader();
+      const hints = new Map([[DecodeHintType.TRY_HARDER, true]]);
+      const reader = new BrowserMultiFormatReader(hints, { delayBetweenScanAttempts: 150 });
       readerRef.current = reader;
       const controls = await reader.decodeFromVideoDevice(
         undefined,
         videoRef.current,
         (result, _decodeError, scanControls) => {
           if (!result || handledRef.current || scanIdRef.current !== scanId) return;
+          const rawValue = result.getText();
+          if (!rawValue) return;
           handledRef.current = true;
           scanControls.stop();
           controlsRef.current = null;
@@ -54,7 +58,7 @@ export default function BarcodeScanner({ onScan, buttonLabel = "Scan barcode or 
           setScanning(false);
           setStarting(false);
           try {
-            Promise.resolve(onScan(result.getText())).catch((callbackError) => {
+            Promise.resolve(onScan(rawValue)).catch((callbackError) => {
               setError(callbackError?.message || "The scanned value could not be processed.");
             });
           } catch (callbackError) {

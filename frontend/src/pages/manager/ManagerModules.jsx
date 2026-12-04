@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   CircleDollarSign,
   ClipboardList,
+  LogOut,
   Package,
   Plus,
   Printer,
@@ -57,6 +58,7 @@ import {
   getCommunityFeed,
   updateCommunityOffer,
 } from "../../services/api";
+import { logout } from "../../services/auth";
 import BarcodeScanner from "../../components/BarcodeScanner";
 import StoreMap from "../../components/StoreMap";
 import { parseProductScan } from "../../productScan";
@@ -1188,6 +1190,10 @@ export function SettingsManagement({ stores = [], storesLoading = false, onRefre
         /></div>
         <div className="mm-form-actions"><button type="submit" className="mm-button primary" disabled={saving}>{saving ? "Saving…" : "Save settings"}</button></div>
       </form>}
+    </section>
+    <section className="mm-panel">
+      <div className="mm-panel-heading"><div><h3>Account session</h3><p>Sign out of your store manager account on this device.</p></div></div>
+      <button type="button" className="mm-button danger" onClick={logout}><LogOut size={15} /> Log out</button>
     </section>
     <p className="mm-footnote">The current app's manager authentication flow is still bypassed for UI development. Store-level authorization and row-level security must be enabled before deploying this to production.</p>
   </div>;

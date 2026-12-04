@@ -67,6 +67,17 @@ function ProductForm({ initialProduct, onCancel, onSave, saving, error }) {
     const scanned = parseProductScan(rawValue);
     let resolvedName = scanned.product_name || values.product_name;
     let resolvedCategory = scanned.category || values.category;
+    const detectedFields = [
+      scanned.product_name && "product name",
+      scanned.category && "category",
+      scanned.barcode && "barcode",
+      scanned.unit && "stock unit",
+      scanned.shelf_life_days && "shelf life",
+      scanned.unit_price !== "" && "unit price",
+      scanned.base_daily_demand !== "" && "base daily demand",
+    ].filter(Boolean);
+    setValidationError("");
+    setScanFeedback("Scan detected. Reading product data…");
     setValues((current) => ({
       ...current,
       product_name: scanned.product_name || current.product_name,
@@ -118,7 +129,10 @@ function ProductForm({ initialProduct, onCancel, onSave, saving, error }) {
       !scanned.shelf_life_days && !values.shelf_life_days && "shelf life in days",
     ].filter(Boolean);
     const remaining = missing.length ? ` Enter the required ${missing.join(", ")} manually.` : " Check the details before saving.";
-    setScanFeedback(`${lookupMessage || "Scan received."}${remaining}`);
+    const scanSummary = detectedFields.length
+      ? `Scan successful. Filled ${detectedFields.join(", ")}.`
+      : "Code read, but no supported product details were found in it.";
+    setScanFeedback(`${scanSummary} ${lookupMessage}${remaining}`);
   }
 
   function submit(event) {

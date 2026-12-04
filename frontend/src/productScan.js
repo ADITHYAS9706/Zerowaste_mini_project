@@ -1,5 +1,7 @@
 function asText(value) {
-  return typeof value === "string" || typeof value === "number" ? String(value).trim() : "";
+  if (typeof value === "string" || typeof value === "number") return String(value).trim();
+  if (Array.isArray(value)) return value.map(asText).filter(Boolean).join(", ");
+  return "";
 }
 
 function firstValue(source, ...keys) {
@@ -25,6 +27,15 @@ export function parseProductScan(rawValue) {
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       source = parsed;
+      let payload = parsed;
+      for (let depth = 0; depth < 3; depth += 1) {
+        const nested = ["product", "data", "item"]
+          .map((key) => payload[key])
+          .find((value) => value && typeof value === "object" && !Array.isArray(value));
+        if (!nested) break;
+        source = { ...source, ...nested };
+        payload = nested;
+      }
       structured = true;
     }
   } catch {
@@ -61,7 +72,7 @@ export function parseProductScan(rawValue) {
     barcode: firstValue(source, "barcode", "gtin", "ean", "upc") || (!structured ? raw : ""),
     unit: firstValue(source, "unit", "stock_unit", "stockUnit"),
     shelf_life_days: shelfLife !== "" && Number.isInteger(Number(shelfLife)) && Number(shelfLife) > 0 ? shelfLife : "",
-    unit_price: toNonNegativeNumber(source.unit_price ?? source.price),
-    base_daily_demand: dailyDemand !== "" && Number.isInteger(Number(dailyDemand)) ? dailyDemand : "",
+    unit_price: toNonNegativeNumber(source.unit_price ?? source.unit_price_inr ?? source.price),
+    base_daily_demand: dailyDemand,
   };
 }

@@ -1,5 +1,6 @@
-import { Boxes, LayoutDashboard, Warehouse, ShoppingCart, CalendarClock, LogOut, Menu, X } from "lucide-react";
+import { Boxes, LayoutDashboard, Warehouse, ShoppingCart, CalendarClock, LogOut, Menu, Settings, X } from "lucide-react";
 import { useState } from "react";
+import { logout } from "../../services/auth";
 import "./StaffLayout.css";
 
 const navigation = [
@@ -7,16 +8,11 @@ const navigation = [
   { id: "inventory", label: "Inventory", icon: Warehouse },
   { id: "sales", label: "Record Sale", icon: ShoppingCart },
   { id: "expiry", label: "Expiry Alerts", icon: CalendarClock },
+  { id: "settings", label: "Settings", icon: Settings },
 ];
 
 export default function StaffLayout({ activePage, onNavigate, children, profile }) {
   const [open, setOpen] = useState(false);
-
-  async function logout() {
-    localStorage.removeItem("zerowastenet_access_token");
-    localStorage.removeItem("zerowastenet_profile");
-    window.location.href = "/login";
-  }
 
   return (
     <div className="staff-shell">
