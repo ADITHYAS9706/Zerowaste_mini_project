@@ -20,6 +20,17 @@ function normalise(value) {
   return String(value ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+function mergeScannedValue(current, incoming, label, conflicts) {
+  if (incoming === undefined || incoming === null || String(incoming).trim() === "") return current;
+  const currentText = String(current ?? "").trim();
+  const incomingText = String(incoming).trim();
+  if (currentText && normalise(currentText) !== normalise(incomingText)) {
+    conflicts.push(label);
+    return currentText;
+  }
+  return incomingText;
+}
+
 function productBarcode(product) {
   return product?.barcode ?? product?.barcode_number ?? product?.bar_code ?? "";
 }
@@ -67,6 +78,7 @@ function ProductForm({ initialProduct, onCancel, onSave, saving, error }) {
     const scanned = parseProductScan(rawValue);
     let resolvedName = scanned.product_name || values.product_name;
     let resolvedCategory = scanned.category || values.category;
+    const conflicts = [];
     const detectedFields = [
       scanned.product_name && "product name",
       scanned.category && "category",
@@ -78,18 +90,21 @@ function ProductForm({ initialProduct, onCancel, onSave, saving, error }) {
     ].filter(Boolean);
     setValidationError("");
     setScanFeedback("Scan detected. Reading product data…");
-    setValues((current) => ({
-      ...current,
-      product_name: scanned.product_name || current.product_name,
-      category: scanned.category || current.category,
-      barcode: scanned.barcode || current.barcode,
-      unit: scanned.unit || current.unit,
-      shelf_life_days: scanned.shelf_life_days || current.shelf_life_days,
-      unit_price: scanned.unit_price !== "" ? scanned.unit_price : current.unit_price,
-      base_daily_demand: scanned.base_daily_demand !== "" ? scanned.base_daily_demand : current.base_daily_demand,
-    }));
+    const nextValues = {
+      product_name: mergeScannedValue(values.product_name, scanned.product_name, "product name", conflicts),
+      category: mergeScannedValue(values.category, scanned.category, "category", conflicts),
+      barcode: mergeScannedValue(values.barcode, scanned.barcode, "barcode", conflicts),
+      unit: mergeScannedValue(values.unit, scanned.unit, "stock unit", conflicts),
+      shelf_life_days: mergeScannedValue(values.shelf_life_days, scanned.shelf_life_days, "shelf life", conflicts),
+      unit_price: mergeScannedValue(values.unit_price, scanned.unit_price, "unit price", conflicts),
+      base_daily_demand: mergeScannedValue(values.base_daily_demand, scanned.base_daily_demand, "base daily demand", conflicts),
+    };
+    resolvedName = nextValues.product_name;
+    resolvedCategory = nextValues.category;
+    setValues((current) => ({ ...current, ...nextValues }));
 
     let lookupMessage = "";
+    const lookupPopulatedFields = [];
     if (/^\d{8,14}$/.test(scanned.barcode) && (!scanned.product_name || !scanned.category)) {
       setLookingUpBarcode(true);
       try {
@@ -104,6 +119,8 @@ function ProductForm({ initialProduct, onCancel, onSave, saving, error }) {
         const category = categoryTag || item?.categories?.split(",")[0]?.trim() || "";
         const productName = typeof item?.product_name === "string" ? item.product_name.trim() : "";
         if (item) {
+          if (!values.product_name && productName) lookupPopulatedFields.push("product name");
+          if (!values.category && category) lookupPopulatedFields.push("category");
           resolvedName = resolvedName || productName;
           resolvedCategory = resolvedCategory || category;
           setValues((current) => ({
@@ -122,17 +139,40 @@ function ProductForm({ initialProduct, onCancel, onSave, saving, error }) {
       }
     }
 
-    const missing = [
+    const extractedFields = new Set([...detectedFields, ...lookupPopulatedFields]);
+    const notExtracted = [
+      "product name",
+      "category",
+      "barcode",
+      "stock unit",
+      "shelf life",
+      "unit price",
+      "base daily demand",
+    ].filter((field) => !extractedFields.has(field));
+    const missingRequired = [
       !resolvedName && "product name",
       !resolvedCategory && "category",
       !scanned.unit && !values.unit && "stock unit",
       !scanned.shelf_life_days && !values.shelf_life_days && "shelf life in days",
     ].filter(Boolean);
-    const remaining = missing.length ? ` Enter the required ${missing.join(", ")} manually.` : " Check the details before saving.";
+    const remaining = [
+      notExtracted.length && ` Not present in the scan: ${notExtracted.join(", ")}.`,
+      missingRequired.length && ` Enter the missing required ${missingRequired.join(", ")} manually.`,
+      !missingRequired.length && " Check the details before saving.",
+    ].filter(Boolean).join("");
     const scanSummary = detectedFields.length
       ? `Scan successful. Filled ${detectedFields.join(", ")}.`
       : "Code read, but no supported product details were found in it.";
-    setScanFeedback(`${scanSummary} ${lookupMessage}${remaining}`);
+    const conflictMessage = conflicts.length
+      ? ` Kept your existing ${conflicts.join(", ")} where it conflicted with the scan.`
+      : "";
+    setScanFeedback(`${scanSummary} ${lookupMessage}${remaining}${conflictMessage}`);
+    return {
+      populatedFields: [
+        ...detectedFields.filter((field) => !conflicts.includes(field)),
+        ...lookupPopulatedFields,
+      ],
+    };
   }
 
   function submit(event) {

@@ -64,19 +64,62 @@ function BatchModal({ products, stores, onClose, onSave, saving, error }) {
     const raw = String(rawValue ?? "").trim();
     const product = products.find((item) => {
       const id = String(item.product_id ?? "");
-      const barcode = String(item.barcode ?? "");
+      const barcode = String(item.barcode ?? item.barcode_number ?? item.bar_code ?? "");
       return (scanned.product_id && id === scanned.product_id)
         || (scanned.barcode && barcode && barcode.toLowerCase() === scanned.barcode.toLowerCase())
         || id.toLowerCase() === raw.toLowerCase();
     });
 
-    if (!product) {
-      setScanFeedback("No registered product matches this code. Register the product first, or select it from the list.");
-      return;
-    }
+    const scanFields = [
+      ["batch_code", scanned.batch_code, "batch code"],
+      ["quantity_received", scanned.quantity_received, "quantity received"],
+      ["quantity_remaining", scanned.quantity_remaining, "quantity remaining"],
+      ["manufacturing_date", scanned.manufacturing_date, "manufacturing date"],
+      ["expiry_date", scanned.expiry_date, "expiry date"],
+    ].filter(([, value]) => value !== "");
+    const replacedFields = scanFields
+      .filter(([name, value]) => String(values[name] ?? "").trim() && String(values[name]).trim() !== String(value))
+      .map(([, , label]) => label);
+    setValues((current) => ({
+      ...current,
+      product_id: product ? product.product_id : current.product_id,
+      ...Object.fromEntries(scanFields.map(([name, value]) => [name, value])),
+    }));
 
-    set("product_id", product.product_id);
-    setScanFeedback(`${product.product_name} selected. Enter the batch quantities and required expiry date.`);
+    const filled = scanFields.map(([, , label]) => label);
+    const hasProductIdentifier = Boolean(scanned.product_id || scanned.barcode);
+    let message = "";
+    if (product) {
+      message = `${product.product_name} selected.`;
+    } else if (hasProductIdentifier) {
+      message = "No registered product matches this barcode. Register the product first or select an existing product manually.";
+    } else if (!filled.length) {
+      message = "Code detected, but no supported batch information was found. Enter the batch details manually.";
+    }
+    if (filled.length) message += ` Filled ${filled.join(", ")}.`;
+    const missingBatchFields = [
+      "batch code",
+      "quantity received",
+      "quantity remaining",
+      "manufacturing date",
+      "expiry date",
+    ].filter((field) => !filled.includes(field));
+    if (missingBatchFields.length) {
+      message += ` Enter missing ${missingBatchFields.join(", ")} manually.`;
+    }
+    if (replacedFields.length) {
+      message += ` Updated ${replacedFields.join(", ")} with the latest valid scan values.`;
+    }
+    if (scanned.warnings.length) {
+      message += ` ${scanned.warnings.join(" ")} Invalid values were left unchanged.`;
+    }
+    setScanFeedback(message || "Batch information processed.");
+    return {
+      populatedFields: [
+        ...(product ? ["product"] : []),
+        ...filled,
+      ],
+    };
   }
 
   function submit(event) {
