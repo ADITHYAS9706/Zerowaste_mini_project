@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bell,
@@ -59,12 +59,16 @@ import {
   updateCommunityOffer,
 } from "../../services/api";
 import { logout } from "../../services/auth";
-import BarcodeScanner from "../../components/BarcodeScanner";
 import StoreMap from "../../components/StoreMap";
-import { parseProductScan } from "../../productScan";
 import "./ManagerModules.css";
 
 const currency = (value) => `₹${(Number(value) || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+const receiptCurrency = (value) => new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+}).format(Number(value) || 0);
 const number = (value) => (Number(value) || 0).toLocaleString("en-IN");
 const dateLabel = (value) => {
   if (!value) return "—";
@@ -72,6 +76,64 @@ const dateLabel = (value) => {
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 };
 const errorText = (error) => error?.response?.data?.detail || error?.message || "The request could not be completed.";
+
+function getLocalDateKey() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+function getStoreAddress(store) {
+  if (!store) return "";
+  const address = String(store.address ?? "").trim();
+  const addressLower = address.toLowerCase();
+  const locality = [store.city, store.state, store.postal_code]
+    .map((part) => String(part ?? "").trim())
+    .filter((part) => part && !addressLower.includes(part.toLowerCase()));
+  return [address, locality.join(", ")].filter(Boolean).join(", ");
+}
+
+function getCurrentProfileName() {
+  try {
+    const profile = JSON.parse(localStorage.getItem("zerowastenet_profile") || "null");
+    return typeof profile?.full_name === "string" ? profile.full_name.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+function receiptSaleData(sale, stores, products, recordedBy = "") {
+  const store = stores.find((item) => String(item.store_id) === String(sale.store_id));
+  const product = products.find((item) => String(item.product_id) === String(sale.product_id));
+  return {
+    ...sale,
+    store_name: sale.store_name || store?.store_name || "",
+    store_address: sale.store_address || getStoreAddress(store),
+    store_phone: sale.store_phone || store?.phone || "",
+    owner_name: sale.owner_name || store?.owner_name || "",
+    product_name: sale.product_name || product?.product_name || "",
+    unit: sale.unit || product?.unit || "",
+    barcode: sale.barcode || product?.barcode || "",
+    recorded_by: sale.recorded_by || recordedBy,
+  };
+}
+
+function receiptDateLabel(sale) {
+  if (sale.created_at) {
+    const date = new Date(sale.created_at);
+    if (!Number.isNaN(date.getTime())) {
+      return date.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+    }
+  }
+  return dateLabel(sale.sale_date);
+}
+
+function receiptTimeLabel(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? ""
+    : date.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
+}
 
 function useMessage() {
   const [message, setMessage] = useState("");
@@ -134,45 +196,61 @@ function StatusTag({ status, children }) {
 }
 
 function SaleReceipt({ sale, onClose }) {
+  const amount = Number(sale.total_amount);
   return <div className="mm-receipt-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
     <section className="mm-receipt" role="dialog" aria-modal="true" aria-labelledby="mm-receipt-title">
       <header className="mm-receipt-header">
-        <div><span className="mm-eyebrow">ZERO WASTE STORE</span><h2 id="mm-receipt-title">Sales receipt</h2></div>
+        <span className="mm-receipt-brand">ZERO WASTENET</span>
+        <h2 id="mm-receipt-title">{sale.store_name || "Store receipt"}</h2>
+        {sale.owner_name && <p>Owner: {sale.owner_name}</p>}
+        {sale.store_address && <address>{sale.store_address}</address>}
+        {sale.store_phone && <p>Phone: {sale.store_phone}</p>}
         <button type="button" className="mm-close mm-receipt-close" onClick={onClose} aria-label="Close receipt">×</button>
       </header>
-      <div className="mm-receipt-meta">
-        <div><span>Receipt</span><strong>{sale.sale_id ? `#${sale.sale_id}` : "Sale"}</strong></div>
-        <div><span>Date</span><strong>{dateLabel(sale.sale_date || sale.created_at)}</strong></div>
-        <div><span>Store</span><strong>{sale.store_name || sale.store_id || "—"}</strong></div>
-      </div>
-      <div className="mm-receipt-rule" />
-      <div className="mm-receipt-line mm-receipt-line-heading"><span>Product</span><span>Amount</span></div>
-      <div className="mm-receipt-line">
-        <div><strong>{sale.product_name || sale.product_id}</strong><small>{sale.product_id}{sale.barcode ? ` · ${sale.barcode}` : ""}</small><small>{number(sale.quantity_sold)} × {currency(sale.selling_price)}</small></div>
-        <strong>{currency(sale.total_amount ?? Number(sale.quantity_sold) * Number(sale.selling_price))}</strong>
-      </div>
-      <div className="mm-receipt-rule" />
-      <div className="mm-receipt-total"><span>Total</span><strong>{currency(sale.total_amount ?? Number(sale.quantity_sold) * Number(sale.selling_price))}</strong></div>
-      <p className="mm-receipt-thanks">Thank you for your purchase.</p>
+      <section className="mm-receipt-meta" aria-label="Receipt details">
+        <div><span>Receipt number</span><strong>#{sale.sale_id}</strong></div>
+        <div><span>Date</span><strong>{receiptDateLabel(sale)}</strong></div>
+        {sale.created_at && <div><span>Time</span><strong>{receiptTimeLabel(sale.created_at)}</strong></div>}
+        <div><span>Store ID</span><strong>{sale.store_id || "—"}</strong></div>
+        {sale.recorded_by && <div><span>Recorded by</span><strong>{sale.recorded_by}</strong></div>}
+      </section>
+      <table className="mm-receipt-items">
+        <thead><tr><th>Sl.</th><th>Product</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr></thead>
+        <tbody><tr>
+          <td>1</td>
+          <td><strong>{sale.product_name || sale.product_id}</strong><small>ID {sale.product_id}</small></td>
+          <td>{number(sale.quantity_sold)}{sale.unit ? ` ${sale.unit}` : ""}</td>
+          <td>{receiptCurrency(sale.selling_price)}</td>
+          <td>{receiptCurrency(amount)}</td>
+        </tr></tbody>
+      </table>
+      <section className="mm-receipt-summary" aria-label="Bill summary">
+        <div><span>Subtotal</span><strong>{receiptCurrency(amount)}</strong></div>
+        <div className="grand-total"><span>Grand total</span><strong>{receiptCurrency(amount)}</strong></div>
+      </section>
+      <p className="mm-receipt-thanks">Thank you for your purchase!</p>
       <div className="mm-receipt-actions">
         <button type="button" className="mm-button light" onClick={onClose}>Close</button>
-        <button type="button" className="mm-button primary" onClick={() => window.print()}><Printer size={15} /> Print bill</button>
+        <button type="button" className="mm-button primary" onClick={() => window.print()}><Printer size={15} /> Print receipt</button>
       </div>
     </section>
   </div>;
 }
 
 // ------------------------------ SALES ------------------------------
-export function SalesManagement({ products = [], stores = [], onRefresh = () => {} }) {
+export function SalesManagement({ products = [], stores = [], batches = [], onRefresh = () => {} }) {
   const [sales, setSales] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState("");
-  const [scanFeedback, setScanFeedback] = useState("");
   const [receipt, setReceipt] = useState(null);
-  const [values, setValues] = useState({ store_id: stores[0]?.store_id || "", product_id: products[0]?.product_id || "", quantity_sold: "1", selling_price: "" });
+  const [values, setValues] = useState({ store_id: stores[0]?.store_id || "", product_id: "", quantity_sold: "1" });
+  const savingRef = useRef(false);
   const notice = useMessage();
+  const recordedBy = useMemo(() => getCurrentProfileName(), []);
+  const today = getLocalDateKey();
+  const selectedStoreId = values.store_id || stores[0]?.store_id || "";
 
   async function load() {
     setLoading(true); notice.clear();
@@ -181,12 +259,42 @@ export function SalesManagement({ products = [], stores = [], onRefresh = () => 
     finally { setLoading(false); }
   }
   useEffect(() => { load(); }, []);
-  useEffect(() => {
-    if (!values.store_id && stores[0]) setValues((current) => ({ ...current, store_id: stores[0].store_id }));
-    if (!values.product_id && products[0]) setValues((current) => ({ ...current, product_id: products[0].product_id }));
-  }, [stores, products]);
 
-  const selectedProduct = products.find((product) => String(product.product_id) === String(values.product_id));
+  const saleableStock = useMemo(() => {
+    const stock = new Map();
+    batches.forEach((batch) => {
+      const expiry = String(batch.expiry_date ?? "").slice(0, 10);
+      const quantityAvailable = Number(batch.quantity_remaining ?? 0);
+      if (String(batch.store_id) !== String(selectedStoreId)
+        || !batch.product_id
+        || !/^\d{4}-\d{2}-\d{2}$/.test(expiry)
+        || expiry < today
+        || !Number.isFinite(quantityAvailable)
+        || quantityAvailable <= 0) return;
+      const productId = String(batch.product_id);
+      stock.set(productId, (stock.get(productId) || 0) + quantityAvailable);
+    });
+    return stock;
+  }, [batches, selectedStoreId, today]);
+  const availableProducts = useMemo(
+    () => products.filter((product) => saleableStock.get(String(product.product_id)) > 0),
+    [products, saleableStock],
+  );
+  const selectedProductId = availableProducts.some(
+    (product) => String(product.product_id) === String(values.product_id),
+  ) ? values.product_id : "";
+  const selectedProduct = availableProducts.find(
+    (product) => String(product.product_id) === String(selectedProductId),
+  );
+  const storedPrice = selectedProduct?.unit_price;
+  const price = storedPrice === null || storedPrice === undefined || storedPrice === ""
+    ? Number.NaN
+    : Number(storedPrice);
+  const hasValidPrice = Number.isFinite(price) && price >= 0;
+  const quantitySold = Number(values.quantity_sold);
+  const hasValidQuantity = Number.isInteger(quantitySold) && quantitySold > 0;
+  const totalAmount = hasValidPrice && hasValidQuantity ? quantitySold * price : null;
+
   const filteredSales = useMemo(() => {
     const query = search.trim().toLowerCase();
     return sales.filter((sale) => !query || [sale.sale_id, sale.product_name, sale.product_id, sale.store_name, sale.store_id].some((value) => String(value ?? "").toLowerCase().includes(query)));
@@ -194,53 +302,82 @@ export function SalesManagement({ products = [], stores = [], onRefresh = () => 
   const revenue = sales.reduce((sum, sale) => sum + Number(sale.total_amount ?? Number(sale.quantity_sold || 0) * Number(sale.selling_price || 0)), 0);
   const units = sales.reduce((sum, sale) => sum + Number(sale.quantity_sold || 0), 0);
 
-  function handleSaleScan(rawValue) {
-    const scanned = parseProductScan(rawValue);
-    const raw = String(rawValue ?? "").trim();
-    const product = products.find((item) => {
-      const id = String(item.product_id ?? "");
-      const barcode = String(item.barcode ?? "");
-      return (scanned.product_id && id === scanned.product_id)
-        || (scanned.barcode && barcode && barcode.toLowerCase() === scanned.barcode.toLowerCase())
-        || id.toLowerCase() === raw.toLowerCase();
-    });
-
-    if (!product) {
-      setScanFeedback("No registered product matches this code. Select the product manually or register it first.");
-      return;
-    }
-
-    setValues((current) => ({
-      ...current,
-      product_id: product.product_id,
-      selling_price: product.unit_price ?? "",
-    }));
-    setScanFeedback(`${product.product_name} selected.`);
+  function changeStore(storeId) {
+    setValues((current) => ({ ...current, store_id: storeId, product_id: "", quantity_sold: "1" }));
+    void onRefresh();
   }
 
   async function submit(event) {
-    event.preventDefault(); notice.clear(); setSaving(true);
+    event.preventDefault();
+    if (savingRef.current) return;
+    notice.clear();
+    if (!selectedStoreId || !stores.some((store) => String(store.store_id) === String(selectedStoreId))) {
+      notice.setError("Select a valid registered store.");
+      return;
+    }
+    if (!selectedProduct) {
+      notice.setError("Select a registered product with unexpired stock at this store.");
+      return;
+    }
+    if (!hasValidPrice) {
+      notice.setError("This product has no valid stored selling price. Update its product record before recording a sale.");
+      return;
+    }
+    if (!hasValidQuantity) {
+      notice.setError("Enter a whole quantity greater than zero.");
+      return;
+    }
+
+    savingRef.current = true;
+    setSaving(true);
     try {
-      const response = await createSale({ ...values, quantity_sold: Number(values.quantity_sold), selling_price: values.selling_price === "" ? null : Number(values.selling_price) });
-      const saved = response?.data || {};
-      const store = stores.find((item) => String(item.store_id) === String(values.store_id));
-      setReceipt({
-        ...saved,
-        sale_date: saved.sale_date || new Date().toISOString(),
-        store_id: values.store_id,
-        store_name: store?.store_name || values.store_id,
-        product_id: selectedProduct?.product_id || values.product_id,
-        product_name: selectedProduct?.product_name || values.product_id,
-        barcode: selectedProduct?.barcode || "",
-        quantity_sold: Number(values.quantity_sold),
-        selling_price: Number(saved.selling_price ?? (values.selling_price === "" ? selectedProduct?.unit_price : values.selling_price) ?? 0),
-        total_amount: Number(saved.total_amount ?? 0),
+      const response = await createSale({
+        store_id: selectedStoreId,
+        product_id: selectedProduct.product_id,
+        quantity_sold: quantitySold,
+        selling_price: null,
       });
-      setShowForm(false); setValues((current) => ({ ...current, quantity_sold: "1", selling_price: "" }));
+      const saved = response?.data;
+      const savedPrice = Number(saved?.selling_price);
+      const savedTotal = Number(saved?.total_amount);
+      const savedQuantity = Number(saved?.quantity_sold);
+      const hasPersistedDetails = saved
+        && saved.sale_id !== undefined
+        && saved.sale_id !== null
+        && String(saved.sale_id).trim() !== ""
+        && saved.selling_price !== undefined
+        && saved.selling_price !== null
+        && saved.selling_price !== ""
+        && Number.isFinite(savedPrice)
+        && savedPrice >= 0
+        && saved.total_amount !== undefined
+        && saved.total_amount !== null
+        && saved.total_amount !== ""
+        && Number.isFinite(savedTotal)
+        && savedTotal >= 0
+        && savedQuantity === quantitySold
+        && Boolean(saved.created_at)
+        && !Number.isNaN(new Date(saved.created_at).getTime());
+      if (!hasPersistedDetails) {
+        setShowForm(false);
+        setValues((current) => ({ ...current, product_id: "", quantity_sold: "1" }));
+        await load();
+        await onRefresh();
+        notice.setError("The server accepted the sale but returned incomplete receipt details. Check sales history before attempting another sale.");
+        return;
+      }
+
+      setReceipt(receiptSaleData({
+        ...saved,
+        store_id: selectedStoreId,
+        product_id: selectedProduct.product_id,
+      }, stores, products, recordedBy));
+      setShowForm(false);
+      setValues((current) => ({ ...current, product_id: "", quantity_sold: "1" }));
       await load(); await onRefresh();
-      notice.setMessage("Sale recorded. Eligible stock was deducted using FEFO (earliest expiry first).");
+      notice.setMessage("Sale recorded. The server confirmed the stock deduction.");
     } catch (error) { notice.setError(errorText(error)); }
-    finally { setSaving(false); }
+    finally { savingRef.current = false; setSaving(false); }
   }
 
   return <div className="mm-page">
@@ -254,29 +391,30 @@ export function SalesManagement({ products = [], stores = [], onRefresh = () => 
     </section>
     {showForm && <div className="mm-sale-dialog-backdrop" onMouseDown={(event) => event.target === event.currentTarget && !saving && setShowForm(false)}>
       <section className="mm-panel mm-form-panel mm-sale-dialog" role="dialog" aria-modal="true" aria-labelledby="mm-sale-form-title">
-        <div className="mm-panel-heading"><div><h3 id="mm-sale-form-title">Record a sale</h3><p>Stock is deducted in the backend after the transaction is validated.</p></div><button className="mm-close" onClick={() => !saving && setShowForm(false)} type="button" disabled={saving} aria-label="Close sale form">×</button></div>
+        <div className="mm-panel-heading"><div><h3 id="mm-sale-form-title">Record a sale</h3><p>Choose an in-stock registered product. Stock is deducted by the backend after validation.</p></div><button className="mm-close" onClick={() => !saving && setShowForm(false)} type="button" disabled={saving} aria-label="Close sale form">×</button></div>
         <form className="mm-form-grid" onSubmit={submit}>
-          <BarcodeScanner onScan={handleSaleScan} buttonLabel="Scan product barcode or QR" />
-          {scanFeedback && <div className="mm-form-note wide" role="status">{scanFeedback}</div>}
-          {(!products.length || !stores.length) && <div className="mm-sale-form-blocker wide" role="alert">{!products.length ? "No products are available. Refresh the catalogue or register a product first. " : ""}{!stores.length ? "No store is assigned to this manager account." : ""}</div>}
-          <label>Store<select required value={values.store_id} onChange={(event) => setValues((v) => ({ ...v, store_id: event.target.value }))}><option value="">Select store</option>{stores.map((store) => <option key={store.store_id} value={store.store_id}>{store.store_name} ({store.store_id})</option>)}</select></label>
-          <label>Product<select required value={values.product_id} onChange={(event) => { const product = products.find((p) => String(p.product_id) === event.target.value); setValues((v) => ({ ...v, product_id: event.target.value, selling_price: product?.unit_price ?? "" })); }}><option value="">Select product</option>{products.map((product) => <option key={product.product_id} value={product.product_id}>{product.product_name}</option>)}</select></label>
-          <label>Quantity sold<input required type="number" min="1" step="1" value={values.quantity_sold} onChange={(event) => setValues((v) => ({ ...v, quantity_sold: event.target.value }))} /></label>
-          <label>Selling price per unit (₹)<input type="number" min="0" step="0.01" value={values.selling_price === "" ? (selectedProduct?.unit_price ?? "") : values.selling_price} onChange={(event) => setValues((v) => ({ ...v, selling_price: event.target.value }))} /></label>
-          <div className="mm-form-note">Available unexpired stock is checked by the server. If the quantity is insufficient, the sale is rejected and inventory is unchanged.</div>
-          <div className="mm-form-actions"><button className="mm-button light" type="button" onClick={() => !saving && setShowForm(false)} disabled={saving}>Cancel</button><button className="mm-button primary" type="submit" disabled={saving || !products.length || !stores.length}>{saving ? "Saving…" : "Save sale"}</button></div>
+          {!stores.length && <div className="mm-sale-form-blocker wide" role="alert">No authenticated store profile is available.</div>}
+          <label>Store<select required value={selectedStoreId} onChange={(event) => changeStore(event.target.value)} disabled={saving}><option value="">Select store</option>{stores.map((store) => <option key={store.store_id} value={store.store_id}>{store.store_name} ({store.store_id})</option>)}</select></label>
+          <label>Product<select required value={selectedProductId} onChange={(event) => setValues((current) => ({ ...current, product_id: event.target.value, quantity_sold: "1" }))} disabled={saving || !selectedStoreId}><option value="">Select an in-stock product</option>{availableProducts.map((product) => <option key={product.product_id} value={product.product_id}>{product.product_name} ({product.product_id}) · {number(saleableStock.get(String(product.product_id)))} {product.unit || "units"} available</option>)}</select></label>
+          {selectedStoreId && !availableProducts.length && <div className="mm-sale-form-blocker wide" role="status">No unexpired stock is currently available for sale at this store.</div>}
+          <label>Quantity sold{selectedProduct?.unit ? ` (${selectedProduct.unit})` : ""}<input required type="number" min="1" step="1" value={values.quantity_sold} onChange={(event) => setValues((current) => ({ ...current, quantity_sold: event.target.value }))} disabled={saving || !selectedProduct} /></label>
+          <label>Selling price per unit<input type="text" readOnly aria-readonly="true" value={hasValidPrice ? receiptCurrency(price) : ""} placeholder={selectedProduct ? "No valid stored price" : "Select a product"} /></label>
+          {selectedProduct && !hasValidPrice && <div className="mm-sale-form-blocker wide" role="alert">This product has no valid stored selling price. Update its Product Management record before selling it.</div>}
+          <div className="mm-sale-total wide"><span>Item amount / Grand total</span><strong>{totalAmount === null ? "—" : receiptCurrency(totalAmount)}</strong></div>
+          <div className="mm-form-note wide">The server checks current unexpired stock and deducts it using FEFO. Printing a receipt never creates or changes a sale.</div>
+          <div className="mm-form-actions"><button className="mm-button light" type="button" onClick={() => !saving && setShowForm(false)} disabled={saving}>Cancel</button><button className="mm-button primary" type="submit" disabled={saving || !selectedProduct || !hasValidPrice || !hasValidQuantity}>{saving ? "Saving…" : "Save sale"}</button></div>
         </form>
       </section>
     </div>}
     <section className="mm-panel">
-      <div className="mm-panel-heading"><div><h3>Sales history</h3><p>Latest transactions returned by the API (maximum 250).</p></div><label className="mm-search"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search product, store or ID" /></label></div>
+      <div className="mm-panel-heading"><div><h3>Sales history</h3><p>Latest persisted transactions returned by the API (maximum 250).</p></div><label className="mm-search"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search product, store or ID" /></label></div>
       {loading ? <LoadingLine text="Loading sales history…" /> : <DataTable rows={filteredSales} emptyTitle="No sales records" emptyDetail="Record a sale to begin building transaction history." columns={[
         { key: "sale_id", label: "Sale ID" }, { key: "sale_date", label: "Date", render: (row) => dateLabel(row.sale_date) },
         { key: "product_name", label: "Product", render: (row) => <strong>{row.product_name || row.product_id}</strong> },
         { key: "store_name", label: "Store", render: (row) => row.store_name || row.store_id },
         { key: "quantity_sold", label: "Quantity" }, { key: "selling_price", label: "Unit price", render: (row) => currency(row.selling_price) },
         { key: "total_amount", label: "Total", render: (row) => <strong>{currency(row.total_amount)}</strong> },
-        { key: "bill", label: "Bill", render: (row) => <button type="button" className="mm-button light small" onClick={() => setReceipt(row)}><Printer size={13} /> Print bill</button> },
+        { key: "bill", label: "Receipt", render: (row) => <button type="button" className="mm-button light small" onClick={() => setReceipt(receiptSaleData(row, stores, products))}><Printer size={13} /> View receipt</button> },
       ]} />}
     </section>
     {receipt && <SaleReceipt sale={receipt} onClose={() => setReceipt(null)} />}

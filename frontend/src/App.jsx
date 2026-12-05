@@ -285,7 +285,7 @@ export default function App() {
       {activePage === "products" && <ProductManagement products={data.products} dataLoading={collectionLoading.products} onCreate={async (payload) => { await createProduct(payload); await loadData(); }} onUpdate={async (id, payload) => { await updateProduct(id, payload); await loadData(); }} onDelete={async (id) => { await deleteProduct(id); await loadData(); }} />}
       {activePage === "batches" && <BatchManagement batches={data.batches} products={data.products} stores={data.stores} dataLoading={collectionLoading.batches || collectionLoading.products || collectionLoading.stores} onAddBatch={() => setShowBatchForm(true)} />}
       <Suspense fallback={<div className="app-module-loading" role="status"><span className="loading-spinner" /> Loading this Manager workspace…</div>}>
-        {activePage === "sales" && <SalesManagement products={data.products} stores={data.stores} onRefresh={loadData} />}
+        {activePage === "sales" && <SalesManagement products={data.products} stores={data.stores} batches={data.batches} onRefresh={loadData} />}
         {activePage === "expiry" && <ExpiryManagement />}
         {activePage === "forecast" && <ForecastManagement stores={data.stores} />}
         {activePage === "redistribution" && <RedistributionManagement stores={data.stores} />}
