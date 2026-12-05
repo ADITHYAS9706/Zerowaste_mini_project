@@ -22,6 +22,7 @@ import {
   Users,
   XCircle,
 } from "lucide-react";
+import ThemePreferenceControl from "../../components/ThemePreferenceControl";
 import {
   Bar,
   BarChart,
@@ -474,7 +475,7 @@ export function ForecastManagement({ stores = [] }) {
     {forecast.is_stale && <div className="mm-inline-warning"><AlertTriangle size={18} /><div><strong>The saved forecast is older than today.</strong><span>Refresh reloads the saved file. To generate current predictions, run your existing backend 7-day forecast pipeline first.</span></div></div>}
     <section className="mm-stat-grid"><StatCard label="Predicted units" value={loading ? "—" : number(total)} note="Sum of rows in the selected view" icon={BrainCircuit} /><StatCard label="Forecast records" value={loading ? "—" : number(rows.length)} note="Store and product prediction rows" icon={ClipboardList} tone="blue" /><StatCard label="Products forecast" value={loading ? "—" : number(productsCount)} note="Distinct products represented" icon={Package} tone="purple" /><StatCard label="Forecast horizon" value={loading ? "—" : number(daily.length)} note="Distinct forecast dates in file" icon={CalendarClock} tone="orange" /></section>
     <section className="mm-panel"><div className="mm-panel-heading"><div><h3>Daily predicted demand</h3><p>Predicted units aggregated across the selected stores and products.</p></div></div>
-      {loading ? <LoadingLine /> : daily.length ? <div className="mm-chart"><ResponsiveContainer width="100%" height="100%"><BarChart data={daily} margin={{ top: 12, right: 14, left: 0, bottom: 4 }}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="date" /><YAxis allowDecimals={false} /><Tooltip formatter={(value) => [`${number(value)} units`, "Predicted demand"]} /><Bar dataKey="units" radius={[7, 7, 0, 0]} fill="#36845e" /></BarChart></ResponsiveContainer></div> : <EmptyState title="No forecast rows" detail="The forecast CSV is empty or has not been generated." />}
+      {loading ? <LoadingLine /> : daily.length ? <div className="mm-chart"><ResponsiveContainer width="100%" height="100%"><BarChart data={daily} margin={{ top: 12, right: 14, left: 0, bottom: 4 }}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="date" /><YAxis allowDecimals={false} /><Tooltip formatter={(value) => [`${number(value)} units`, "Predicted demand"]} /><Bar dataKey="units" radius={[7, 7, 0, 0]} fill="#247a73" /></BarChart></ResponsiveContainer></div> : <EmptyState title="No forecast rows" detail="The forecast CSV is empty or has not been generated." />}
     </section>
     <section className="mm-panel"><div className="mm-panel-heading"><div><h3>Forecast details</h3><p>Product-level predicted demand for each day in the source file.</p></div></div>
       {loading ? <LoadingLine /> : <DataTable rows={rows} emptyTitle="No forecast detail available" columns={[
@@ -1302,6 +1303,10 @@ export function SettingsManagement({ stores = [], storesLoading = false, onRefre
   return <div className="mm-page">
     <PageHeading title="Settings" description="Maintain the store profile used on receipts, staff assignments and store-to-store purchase requests." icon={Settings} />
     <Notice {...notice} onDismiss={notice.clear} />
+    <section className="mm-panel mm-settings-panel">
+      <div className="mm-panel-heading"><div><h3>Appearance</h3><p>Choose the theme for this browser. Your preference remains saved after sign-out.</p></div></div>
+      <ThemePreferenceControl />
+    </section>
     <section className="mm-panel mm-settings-panel">
       <div className="mm-panel-heading"><div><h3>Store profile</h3><p>Keep the contact and location details accurate so other stores can reach you when they submit or receive a purchase request.</p></div></div>
       {storesLoading ? <LoadingLine text="Loading store profile…" /> : stores.length === 0 ? <EmptyState title="No store profile available" detail="A store profile must be connected before these settings can be edited." /> : <form className="mm-form-grid" onSubmit={submit}>

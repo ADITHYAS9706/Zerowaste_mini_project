@@ -1,5 +1,5 @@
 
-import { StrictMode } from "react";
+import { StrictMode, Suspense } from "react";
 import "leaflet/dist/leaflet.css";
 import { createRoot } from "react-dom/client";
 import {
@@ -10,11 +10,11 @@ import {
 } from "react-router-dom";
 
 import "./index.css";
-import "leaflet/dist/leaflet.css";
-import App from "./App";
+import "./theme.css";
 import Login from "./pages/Login";
-import Register from "./pages/Register";
-import StaffDashboard from "./pages/staff/StaffDashboard";
+import RouteLoading from "./components/RouteLoading";
+import { ManagerApp, RegisterPage, StaffDashboardPage } from "./routes/lazyRoutes";
+import { ThemeProvider } from "./theme/ThemeProvider";
 import { useEffect, useState } from "react";
 import api from "./services/api";
 
@@ -55,20 +55,22 @@ function ProtectedRoute({ allowedRole, children }) {
 
 function RootApp() {
   return (
-    <BrowserRouter>
-      <Routes>
-        <Route path="/" element={<Navigate to="/login" replace />} />
-        <Route path="/login" element={<Login />} />
-        <Route path="/manager/login" element={<Login expectedRole="manager" />} />
-        <Route path="/staff/login" element={<Login expectedRole="staff" />} />
-        <Route path="/register" element={<Register />} />
-        <Route path="/manager" element={<ProtectedRoute allowedRole="manager"><App /></ProtectedRoute>} />
-        <Route path="/staff" element={<ProtectedRoute allowedRole="staff"><StaffDashboard /></ProtectedRoute>} />
+    <ThemeProvider>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/" element={<Navigate to="/login" replace />} />
+          <Route path="/login" element={<Login />} />
+          <Route path="/manager/login" element={<Login expectedRole="manager" />} />
+          <Route path="/staff/login" element={<Login expectedRole="staff" />} />
+          <Route path="/register" element={<Suspense fallback={<RouteLoading />}><RegisterPage /></Suspense>} />
+          <Route path="/manager" element={<ProtectedRoute allowedRole="manager"><Suspense fallback={<RouteLoading />}><ManagerApp /></Suspense></ProtectedRoute>} />
+          <Route path="/staff" element={<ProtectedRoute allowedRole="staff"><Suspense fallback={<RouteLoading />}><StaffDashboardPage /></Suspense></ProtectedRoute>} />
 
-        {/* Redirect unknown URLs */}
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </BrowserRouter>
+          {/* Redirect unknown URLs */}
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </BrowserRouter>
+    </ThemeProvider>
   );
 }
 

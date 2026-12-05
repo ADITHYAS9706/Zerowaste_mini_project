@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import {
   Barcode,
   Boxes,
@@ -12,9 +12,10 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import BarcodeScanner from "../../components/BarcodeScanner";
 import { parseProductScan } from "../../productScan";
 import "./ProductManagement.css";
+
+const BarcodeScanner = lazy(() => import("../../components/BarcodeScanner"));
 
 function normalise(value) {
   return String(value ?? "").trim().toLowerCase().replace(/\s+/g, " ");
@@ -217,7 +218,7 @@ function ProductForm({ initialProduct, onCancel, onSave, saving, error }) {
         </div>
 
         <form onSubmit={submit}>
-          {!initialProduct && <BarcodeScanner onScan={handleScan} />}
+          {!initialProduct && <Suspense fallback={<div className="scanner-loading" role="status">Loading camera scanner…</div>}><BarcodeScanner onScan={handleScan} /></Suspense>}
           {lookingUpBarcode && <p className="pm-scan-feedback" role="status">Looking up barcode details…</p>}
           {scanFeedback && <p className="pm-scan-feedback" role="status">{scanFeedback}</p>}
           <div className="pm-form-grid">

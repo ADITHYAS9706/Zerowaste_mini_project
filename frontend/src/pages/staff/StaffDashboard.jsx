@@ -3,6 +3,7 @@ import { Package, Warehouse, ShoppingCart, CalendarClock, LogOut } from "lucide-
 import StaffLayout from "../layouts/StaffLayout";
 import { getInventory, getProducts, getExpiry } from "../../services/api";
 import { logout } from "../../services/auth";
+import ThemePreferenceControl from "../../components/ThemePreferenceControl";
 import "./StaffDashboard.css";
 import StaffInventory from "./StaffInventory";
 import StaffSales from "./StaffSales";
@@ -77,6 +78,11 @@ export default function StaffDashboard() {
       {activePage === "expiry" && <StaffExpiry data={data.expiry} loading={collectionLoading.expiry} />}
       {activePage === "settings" && (
         <div className="staff-dashboard-page">
+          <section className="staff-panel">
+            <h2>Appearance</h2>
+            <p>Choose the theme for this browser. Your preference remains saved after sign-out.</p>
+            <ThemePreferenceControl />
+          </section>
           <section className="staff-panel">
             <h2>Account settings</h2>
             <p>Manage your staff session for {profile?.store_id || "your assigned store"}.</p>

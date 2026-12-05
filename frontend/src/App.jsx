@@ -1,7 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { AlertCircle, X } from "lucide-react";
 
-import BarcodeScanner from "./components/BarcodeScanner";
 import { parseProductScan } from "./productScan";
 import ManagerLayout from "./pages/layouts/ManagerLayout";
 import ManagerDashboard from "./pages/manager/ManagerDashboard";
@@ -17,6 +16,7 @@ const RedistributionManagement = lazy(() => import("./pages/manager/ManagerModul
 const CommunityManagement = lazy(() => import("./pages/manager/ManagerModules").then((module) => ({ default: module.CommunityManagement })));
 const StaffManagement = lazy(() => import("./pages/manager/ManagerModules").then((module) => ({ default: module.StaffManagement })));
 const SettingsManagement = lazy(() => import("./pages/manager/ManagerModules").then((module) => ({ default: module.SettingsManagement })));
+const BarcodeScanner = lazy(() => import("./components/BarcodeScanner"));
 import {
   createBatch,
   createProduct,
@@ -140,7 +140,9 @@ function BatchModal({ products, stores, onClose, onSave, saving, error }) {
           <div><h2 id="batch-modal-title">Register stock batch</h2><p>Record each delivery separately to track its expiry.</p></div>
           <button type="button" className="icon-button" onClick={onClose} aria-label="Close"><X size={19} /></button>
         </div>
-        <BarcodeScanner onScan={handleProductScan} />
+        <Suspense fallback={<div className="scanner-loading" role="status">Loading camera scanner…</div>}>
+          <BarcodeScanner onScan={handleProductScan} />
+        </Suspense>
         {scanFeedback && <div className="alert" role="status">{scanFeedback}</div>}
         <form onSubmit={submit}>
           <div className="form-grid">
