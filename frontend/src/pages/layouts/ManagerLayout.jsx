@@ -38,6 +38,15 @@ export default function ManagerLayout({
   children,
 }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [profile] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem("zerowastenet_profile") || "null") || {};
+    } catch {
+      return {};
+    }
+  });
+  const accountName = String(profile.full_name || "Store Manager").trim();
+  const accountInitials = accountName.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
   const activeLabel =
     managerNavigation.find((item) => item.id === activePage)?.label || "Dashboard";
 
@@ -96,6 +105,15 @@ export default function ManagerLayout({
           })}
         </nav>
 
+        <section className="sidebar-account" aria-label="Manager account">
+          <div className="sidebar-account-avatar" aria-hidden="true">{accountInitials || "MG"}</div>
+          <div className="sidebar-account-copy">
+            <strong>{accountName}</strong>
+            <span>{profile.email || "Manager account"}</span>
+            <small>{profile.store_name || profile.store_id || "Store account"}</small>
+          </div>
+        </section>
+
         <div className="sidebar-footer">
           <div className="status-dot" />
           <span className="footer-label">Manager access</span>
@@ -130,13 +148,6 @@ export default function ManagerLayout({
             >
               <RefreshCw size={18} />
             </button>
-            <div className="profile">
-              <div className="avatar">MG</div>
-              <div>
-                <strong>Store Manager</strong>
-                <span>Manager account</span>
-              </div>
-            </div>
           </div>
         </header>
 

@@ -36,9 +36,9 @@ function dateLabel(value) {
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
 }
 
-function Stat({ label, value, hint, icon: Icon, tone = "green", onClick }) {
+function Stat({ label, value, hint, icon: Icon, tone = "green", variant, onClick }) {
   const content = <>
-    <span className={`md-stat-icon ${tone}`}><Icon size={19} /></span>
+    <span className={`md-stat-icon ${tone} ${variant || ""}`}><Icon size={19} /></span>
     <span className="md-stat-copy"><small>{label}</small><strong>{value}</strong><span>{hint}</span></span>
     {onClick && <ArrowRight className="md-stat-arrow" size={16} />}
   </>;
@@ -127,10 +127,10 @@ export default function ManagerDashboard({ data = {}, totalStock = 0, onNavigate
       {loading && <div className="md-loading-hint"><span className="md-mini-spinner" /> Loading your latest product, stock and batch records…</div>}
 
       <section className="md-stat-grid" aria-label="Store performance summary">
-        <Stat label="Product catalogue" value={loading ? "—" : fmt(products.length)} hint="Registered products" icon={Package} tone="green" onClick={() => onNavigate("products")} />
-        <Stat label="Stock on hand" value={loading ? "—" : fmt(stockUnits)} hint="Units across inventory" icon={Warehouse} tone="blue" onClick={() => onNavigate("inventory")} />
-        <Stat label="Live stock lots" value={loading ? "—" : fmt(activeBatches)} hint="Batches with quantity remaining" icon={ClipboardList} tone="purple" onClick={() => onNavigate("batches")} />
-        <Stat label="Expiry actions" value={loading ? "—" : fmt(riskBatches.length)} hint={`${expiredCount} expired · ${nearCount} due within 7 days`} icon={AlertTriangle} tone={riskBatches.length ? "orange" : "green"} onClick={() => onNavigate("expiry")} />
+        <Stat label="Product catalogue" value={loading ? "—" : fmt(products.length)} hint="Registered products" icon={Package} tone="green" variant="products" onClick={() => onNavigate("products")} />
+        <Stat label="Stock on hand" value={loading ? "—" : fmt(stockUnits)} hint="Units across inventory" icon={Warehouse} tone="blue" variant="inventory" onClick={() => onNavigate("inventory")} />
+        <Stat label="Live stock lots" value={loading ? "—" : fmt(activeBatches)} hint="Batches with quantity remaining" icon={ClipboardList} tone="purple" variant="batches" onClick={() => onNavigate("batches")} />
+        <Stat label="Expiry actions" value={loading ? "—" : fmt(riskBatches.length)} hint={`${expiredCount} expired · ${nearCount} due within 7 days`} icon={AlertTriangle} tone={riskBatches.length ? "orange" : "green"} variant="expiry" onClick={() => onNavigate("expiry")} />
       </section>
 
       <section className="md-section">
@@ -139,7 +139,7 @@ export default function ManagerDashboard({ data = {}, totalStock = 0, onNavigate
           {shortcuts.map((item) => {
             const Icon = item.icon;
             return <button type="button" key={item.id} className="md-shortcut" onClick={() => onNavigate(item.id)}>
-              <span className={`md-shortcut-icon ${item.tone}`}><Icon size={19} /></span>
+              <span className={`md-shortcut-icon ${item.tone} ${item.id}`}><Icon size={19} /></span>
               <span className="md-shortcut-copy"><strong>{item.title}</strong><small>{item.detail}</small></span>
               <ArrowRight size={16} className="md-shortcut-arrow" />
             </button>;

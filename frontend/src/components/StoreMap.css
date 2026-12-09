@@ -1,5 +1,7 @@
 .store-map-shell {
   position: relative;
+  z-index: 0;
+  isolation: isolate;
   width: 100%;
   min-height: 260px;
   overflow: hidden;

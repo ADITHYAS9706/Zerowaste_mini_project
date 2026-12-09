@@ -46,8 +46,8 @@
 .mm-status.active, .mm-status.open, .mm-status.accepted, .mm-status.internal { color: #28734d; background: #e7f5ec; }
 .mm-status.pending, .mm-status.near, .mm-status.requested, .mm-status.purchase { color: #a66a2f; background: #fff2df; }
 .mm-status.expired, .mm-status.rejected, .mm-status.inactive, .mm-status.closed, .mm-status.cancelled { color: #a7463d; background: #fff0ed; }
-.mm-danger-text { color: #b3443a !important; }
-.mm-warning-text { color: #b07131 !important; }
+.mm-danger-text { color: #b3443a; }
+.mm-warning-text { color: #b07131; }
 .mm-notice { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-radius: 10px; font-size: 11px; line-height: 1.5; }
 .mm-notice button { margin-left: auto; border: 0; color: inherit; background: transparent; cursor: pointer; font-size: 19px; }
 .mm-notice.is-success { color: #28764d; background: #eaf7ee; }
