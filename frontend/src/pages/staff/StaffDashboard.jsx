@@ -68,7 +68,7 @@ export default function StaffDashboard() {
               <div><dt>Name</dt><dd>{profile?.full_name || "Not available"}</dd></div>
               <div><dt>Email</dt><dd>{profile?.email || "Not available"}</dd></div>
               <div><dt>Phone</dt><dd>{profile?.phone || "Not available"}</dd></div>
-              <div><dt>Assigned store</dt><dd>{profile?.store_id || "Not assigned"}</dd></div>
+              <div><dt>Assigned store</dt><dd>{profile?.store_name || profile?.store_id || "Not assigned"}</dd></div>
             </dl>
           </section>
         </div>

@@ -65,9 +65,12 @@ function BatchModal({ products, stores, onClose, onSave, saving, error }) {
     const product = products.find((item) => {
       const id = String(item.product_id ?? "");
       const barcode = String(item.barcode ?? item.barcode_number ?? item.bar_code ?? "");
+      const name = String(item.product_name ?? "").toLowerCase();
       return (scanned.product_id && id === scanned.product_id)
         || (scanned.barcode && barcode && barcode.toLowerCase() === scanned.barcode.toLowerCase())
-        || id.toLowerCase() === raw.toLowerCase();
+        || (scanned.product_name && name && name === scanned.product_name.toLowerCase())
+        || id.toLowerCase() === raw.toLowerCase()
+        || barcode.toLowerCase() === raw.toLowerCase();
     });
 
     const scanFields = [
@@ -153,10 +156,7 @@ function BatchModal({ products, stores, onClose, onSave, saving, error }) {
               </select>
             </label>
             <label className="form-field">Store
-              <select value={values.store_id} onChange={(event) => set("store_id", event.target.value)}>
-                <option value="">Not assigned</option>
-                {stores.map((item) => <option key={item.store_id} value={item.store_id}>{item.store_name}</option>)}
-              </select>
+              <input value={stores.find((item) => String(item.store_id) === String(values.store_id))?.store_name || "Authenticated store"} readOnly />
             </label>
             <label className="form-field">Batch code
               <input required value={values.batch_code} onChange={(event) => set("batch_code", event.target.value)} placeholder="e.g. MILK-LOT-001" />

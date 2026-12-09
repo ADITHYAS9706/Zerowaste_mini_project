@@ -13,6 +13,29 @@ router = APIRouter(prefix="/batches", tags=["Batches"])
 def create_batch(batch: BatchCreate, profile=Depends(get_authenticated_profile)):
     if batch.store_id != profile["store_id"]:
         raise HTTPException(status_code=403, detail="Cannot create a batch for another store")
+    try:
+        with engine.connect() as connection:
+            product_exists = connection.execute(
+                text("SELECT 1 FROM public.products WHERE product_id = :product_id"),
+                {"product_id": batch.product_id},
+            ).first()
+            store_exists = connection.execute(
+                text("SELECT 1 FROM public.stores WHERE store_id = :store_id"),
+                {"store_id": batch.store_id},
+            ).first()
+            duplicate = connection.execute(
+                text("SELECT 1 FROM public.inventory_batches WHERE batch_code = :batch_code"),
+                {"batch_code": batch.batch_code},
+            ).first()
+    except Exception as error:
+        print("Batch reference validation error:", repr(error))
+        raise HTTPException(status_code=500, detail="Unable to validate batch references")
+    if not product_exists:
+        raise HTTPException(status_code=404, detail="Product was not found")
+    if not store_exists:
+        raise HTTPException(status_code=404, detail="Authenticated store was not found")
+    if duplicate:
+        raise HTTPException(status_code=409, detail="A batch with this code already exists")
     if batch.manufacturing_date and batch.expiry_date:
         try:
             with engine.connect() as connection:

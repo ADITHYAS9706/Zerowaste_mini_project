@@ -275,8 +275,12 @@ def get_stores(profile=Depends(get_authenticated_profile)):
                         to_jsonb(s)->>'city' AS city,
                         to_jsonb(s)->>'state' AS state,
                         to_jsonb(s)->>'postal_code' AS postal_code,
-                        to_jsonb(s)->>'place_id' AS place_id
+                        to_jsonb(s)->>'place_id' AS place_id,
+                        p.full_name AS owner_name
                     FROM public.stores s
+                    LEFT JOIN public.profiles p
+                        ON p.store_id = s.store_id
+                       AND p.role = 'manager'
                     WHERE s.store_id = :store_id
                     ORDER BY s.store_id
                 """),

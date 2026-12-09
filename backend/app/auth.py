@@ -57,9 +57,11 @@ def get_authenticated_profile(
         with engine.connect() as connection:
             profile = connection.execute(
                 text("""
-                    SELECT user_id, full_name, role, store_id, is_active
-                    FROM public.profiles
-                    WHERE user_id = :user_id
+                    SELECT p.user_id, p.full_name, p.role, p.store_id, p.is_active,
+                           s.store_name
+                    FROM public.profiles p
+                    LEFT JOIN public.stores s ON s.store_id = p.store_id
+                    WHERE p.user_id = :user_id
                 """),
                 {"user_id": user_id},
             ).mappings().first()

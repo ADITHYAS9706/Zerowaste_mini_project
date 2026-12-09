@@ -35,7 +35,7 @@ export default function StaffLayout({ activePage, onNavigate, children, profile 
       <main className="staff-main">
         <header className="staff-topbar">
           <button type="button" className="staff-menu" onClick={() => setOpen(true)} aria-label="Open menu"><Menu size={20} /></button>
-          <div><span>Assigned store</span><strong>{profile?.store_id || "Loading..."}</strong></div>
+          <div><span>Assigned store</span><strong>{profile?.store_name || profile?.store_id || "Loading..."}</strong></div>
           <div className="staff-profile"><span>{profile?.full_name?.slice(0, 1) || "S"}</span><div><strong>{profile?.full_name || "Staff"}</strong><small>Store staff</small></div></div>
         </header>
         <section className="staff-content">{children}</section>

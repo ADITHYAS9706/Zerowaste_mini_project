@@ -118,6 +118,7 @@ def login_with_supabase(request: LoginRequest):
 
     user_id = str(user.id)
     access_token = getattr(session, "access_token", None)
+    refresh_token = getattr(session, "refresh_token", None)
     if not access_token:
         raise HTTPException(status_code=401, detail="Authentication session was not created")
 
@@ -125,9 +126,11 @@ def login_with_supabase(request: LoginRequest):
         with engine.connect() as connection:
             profile = connection.execute(
                 text("""
-                    SELECT user_id, full_name, role, store_id, is_active
-                    FROM public.profiles
-                    WHERE user_id = :user_id
+                    SELECT p.user_id, p.full_name, p.role, p.store_id, p.is_active,
+                           s.store_name
+                    FROM public.profiles p
+                    LEFT JOIN public.stores s ON s.store_id = p.store_id
+                    WHERE p.user_id = :user_id
                 """),
                 {"user_id": user_id},
             ).mappings().first()
@@ -158,5 +161,6 @@ def login_with_supabase(request: LoginRequest):
 
     return {
         "access_token": access_token,
+        "refresh_token": refresh_token,
         "profile": profile_data,
     }

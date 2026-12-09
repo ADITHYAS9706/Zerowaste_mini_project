@@ -9,7 +9,11 @@ export default function Login({ expectedRole = null }) {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(() => {
+    const message = sessionStorage.getItem("zerowastenet_auth_error") || "";
+    sessionStorage.removeItem("zerowastenet_auth_error");
+    return message;
+  });
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -30,6 +34,9 @@ export default function Login({ expectedRole = null }) {
         throw new Error("This account cannot sign in through this login page.");
       }
       localStorage.setItem("zerowastenet_access_token", data.access_token);
+      if (data.refresh_token) {
+        localStorage.setItem("zerowastenet_refresh_token", data.refresh_token);
+      }
       localStorage.setItem("zerowastenet_profile", JSON.stringify(profile));
 
       if (!profile.is_active) {

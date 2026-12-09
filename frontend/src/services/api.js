@@ -6,13 +6,82 @@ const api = axios.create({
   timeout: 20000,
 });
 
+let refreshPromise = null;
+
+async function refreshAccessToken() {
+  if (refreshPromise) return refreshPromise;
+  refreshPromise = (async () => {
+    const refreshToken = localStorage.getItem("zerowastenet_refresh_token");
+    const supabaseUrl = import.meta.env.VITE_SUPABASE_URL?.replace(/\/$/, "");
+    const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+    if (!refreshToken || !supabaseUrl || !anonKey) return null;
+    try {
+      const response = await fetch(`${supabaseUrl}/auth/v1/token?grant_type=refresh_token`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "apikey": anonKey,
+        },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+      if (!response.ok) return null;
+      const session = await response.json();
+      if (!session?.access_token) return null;
+      localStorage.setItem("zerowastenet_access_token", session.access_token);
+      if (session.refresh_token) {
+        localStorage.setItem("zerowastenet_refresh_token", session.refresh_token);
+      }
+      return session.access_token;
+    } catch {
+      return null;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+  return refreshPromise;
+}
+
 api.interceptors.request.use(async (config) => {
-  const accessToken = localStorage.getItem("zerowastenet_access_token");
+  let accessToken = localStorage.getItem("zerowastenet_access_token");
+  if (config.__refreshOn401 && !accessToken) {
+    accessToken = await refreshAccessToken();
+  }
   if (accessToken) {
     config.headers.Authorization = `Bearer ${accessToken}`;
   }
   return config;
 });
+
+api.interceptors.response.use(
+  (response) => response,
+  async (error) => {
+    const config = error?.config;
+    const status = error?.response?.status;
+    if (status === 401 && config && !config.__authRetry) {
+      config.__authRetry = true;
+      const accessToken = await refreshAccessToken();
+      if (accessToken) {
+        config.headers = config.headers || {};
+        config.headers.Authorization = `Bearer ${accessToken}`;
+        return api.request(config);
+      }
+      localStorage.removeItem("zerowastenet_access_token");
+      localStorage.removeItem("zerowastenet_refresh_token");
+      let loginPath = "/login";
+      try {
+        const profile = JSON.parse(localStorage.getItem("zerowastenet_profile") || "null");
+        if (profile?.role === "manager") loginPath = "/manager/login";
+        if (profile?.role === "staff") loginPath = "/staff/login";
+      } catch {
+        // Use the general login page when the cached profile is unreadable.
+      }
+      localStorage.removeItem("zerowastenet_profile");
+      sessionStorage.setItem("zerowastenet_auth_error", "Invalid or expired session. Please log in again.");
+      window.location.assign(loginPath);
+    }
+    return Promise.reject(error);
+  },
+);
 
 export const getNearbyStores = (latitude, longitude, radius = 10) =>
   api.get("/stores/nearby", { params: { latitude, longitude, radius_km: radius } });
@@ -54,6 +123,7 @@ export const createStore = (data) => api.post("/stores/", data);
 export const registerStore = (storeData) => api.post("/stores/register", storeData);
 export const updateStore = (storeId, data) => api.put(`/stores/${encodeURIComponent(storeId)}`, data);
 export const createSale = (data) => api.post("/sales/", data);
+export const createBulkSale = (data) => api.post("/sales/bulk", data);
 export const createTransferRequest = (data) => api.post("/redistribution/transfers", data);
 export const updateTransferStatus = (transferId, status) => api.patch(`/redistribution/transfers/${transferId}`, { status });
 export const publishCommunityOffer = (data) => api.post("/community/offers", data);

@@ -33,7 +33,7 @@ import {
   YAxis,
 } from "recharts";
 import {
-  createSale,
+  createBulkSale,
   createStaff,
   createTransferRequest,
   decideCommunityRequest,
@@ -61,6 +61,8 @@ import {
 } from "../../services/api";
 import { logout } from "../../services/auth";
 import StoreMap from "../../components/StoreMap";
+import BarcodeScanner from "../../components/BarcodeScanner";
+import { parseProductScan } from "../../productScan";
 import "./ManagerModules.css";
 
 const currency = (value) => `₹${(Number(value) || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
@@ -77,6 +79,19 @@ const dateLabel = (value) => {
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 };
 const errorText = (error) => error?.response?.data?.detail || error?.message || "The request could not be completed.";
+
+function salesErrorText(error) {
+  const status = error?.response?.status;
+  const detail = error?.response?.data?.detail;
+  if (import.meta.env.DEV) console.error("Sales request failed.", error);
+  if (status === 401) return "Invalid or expired session. Please log in again.";
+  if (!error?.response) return "Unable to connect to the server. Check your connection and try again.";
+  if (status === 404) return "Product not found. Refresh the product list and try again.";
+  if (status === 409) return detail || "Insufficient available stock. Refresh inventory and try again.";
+  if (status === 422) return typeof detail === "string" ? detail : "Quantity or selling price is invalid.";
+  if (status >= 500) return "Database transaction failed. No sale should be recorded; refresh sales history before retrying.";
+  return detail || "Unable to record the sale.";
+}
 
 function getLocalDateKey() {
   const now = new Date();
@@ -116,6 +131,72 @@ function receiptSaleData(sale, stores, products, recordedBy = "") {
     barcode: sale.barcode || product?.barcode || "",
     recorded_by: sale.recorded_by || recordedBy,
   };
+}
+
+function receiptCacheKey(storeId) {
+  return `zerowastenet_sales_receipts_${storeId}`;
+}
+
+function saveReceiptCache(receipt) {
+  const key = receiptCacheKey(receipt.store_id);
+  const cached = JSON.parse(localStorage.getItem(key) || "[]");
+  const updated = [
+    receipt,
+    ...cached.filter((item) => String(item.sale_id) !== String(receipt.sale_id)),
+  ].slice(0, 50);
+  localStorage.setItem(key, JSON.stringify(updated));
+}
+
+function getCachedReceipt(sale) {
+  try {
+    const cached = JSON.parse(localStorage.getItem(receiptCacheKey(sale.store_id)) || "[]");
+    return cached.find((receipt) =>
+      receipt.items?.some((item) => String(item.sale_id) === String(sale.sale_id)),
+    ) || null;
+  } catch (error) {
+    if (import.meta.env.DEV) console.warn("Unable to read the saved receipt cache.", error);
+    return null;
+  }
+}
+
+function groupSalesHistory(sales) {
+  const grouped = new Map();
+  for (const sale of sales) {
+    const cachedReceipt = getCachedReceipt(sale);
+    const key = cachedReceipt
+      ? `receipt:${sale.store_id}:${cachedReceipt.sale_id}`
+      : sale.created_at
+        ? `transaction:${sale.store_id}:${sale.created_at}`
+        : `sale:${sale.sale_id}`;
+    const group = grouped.get(key) || { rows: [], cachedReceipt };
+    group.rows.push(sale);
+    grouped.set(key, group);
+  }
+
+  return Array.from(grouped.values(), ({ rows, cachedReceipt }) => {
+    const items = cachedReceipt?.items || rows.map((row) => ({
+      ...row,
+      total_amount: Number(row.total_amount ?? Number(row.quantity_sold || 0) * Number(row.selling_price || 0)),
+    }));
+    const first = rows[0];
+    const grandTotal = cachedReceipt?.grand_total
+      ?? items.reduce((sum, item) => sum + Number(item.total_amount || 0), 0);
+    const receipt = cachedReceipt || {
+      ...first,
+      sale_id: first.sale_id,
+      grand_total: grandTotal,
+      items,
+    };
+    return {
+      ...first,
+      sale_id: receipt.sale_id,
+      product_name: items.map((item) => item.product_name || item.product_id).join(", "),
+      quantity_sold: items.length > 1 ? null : items[0]?.quantity_sold,
+      selling_price: items.length > 1 ? null : items[0]?.selling_price,
+      total_amount: grandTotal,
+      receipt,
+    };
+  });
 }
 
 function receiptDateLabel(sale) {
@@ -197,9 +278,59 @@ function StatusTag({ status, children }) {
 }
 
 function SaleReceipt({ sale, onClose }) {
-  const amount = Number(sale.total_amount);
+  const items = Array.isArray(sale.items) && sale.items.length ? sale.items : [sale];
+  const amount = Number(sale.grand_total ?? sale.total_amount);
+  const [printError, setPrintError] = useState("");
+  const receiptRef = useRef(null);
+
+  function printReceipt() {
+    if (!sale.sale_id || !items.length || items.some((item) => !item.product_id || item.quantity_sold === undefined || item.selling_price === undefined)) {
+      setPrintError("Receipt data could not be loaded. Refresh sales history and open the saved receipt again.");
+      return;
+    }
+    if (typeof window.open !== "function") {
+      setPrintError("Unable to open the print dialog in this browser.");
+      return;
+    }
+    setPrintError("");
+    try {
+      const printWindow = window.open("", "_blank", "width=800,height=700");
+      if (!printWindow) {
+        setPrintError("The receipt print window was blocked. Allow pop-ups for this site and try again.");
+        return;
+      }
+      const stylesheets = Array.from(document.querySelectorAll('link[rel="stylesheet"]'))
+        .map((link) => `<link rel="stylesheet" href="${link.href}">`)
+        .join("");
+      const receiptMarkup = receiptRef.current.outerHTML;
+      let printed = false;
+      const printWhenReady = () => {
+        if (printed || printWindow.closed) return;
+        printed = true;
+        printWindow.requestAnimationFrame(() => {
+          try {
+            if (typeof printWindow.print !== "function") throw new Error("Print is unavailable");
+            printWindow.focus();
+            printWindow.print();
+          } catch (error) {
+            if (import.meta.env.DEV) console.error("Unable to open receipt print dialog.", error);
+            setPrintError("Unable to open the print dialog. Check your browser's print settings and try again.");
+            printWindow.close();
+          }
+        });
+      };
+      printWindow.onload = printWhenReady;
+      printWindow.document.open();
+      printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Receipt ${sale.sale_id}</title>${stylesheets}<style>@media print { @page { margin: 5mm; } body { margin: 0; background: #fff; } .mm-receipt-backdrop { position: static !important; display: block !important; padding: 0 !important; background: #fff !important; } .mm-receipt { margin: 0 auto !important; box-shadow: none !important; } .mm-receipt-actions, .mm-receipt-close { display: none !important; } }</style></head><body>${receiptMarkup}</body></html>`);
+      printWindow.document.close();
+    } catch (error) {
+      if (import.meta.env.DEV) console.error("Unable to print receipt.", error);
+      setPrintError("Unable to open the print dialog. Check your browser's print settings and try again.");
+    }
+  }
+
   return <div className="mm-receipt-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-    <section className="mm-receipt" role="dialog" aria-modal="true" aria-labelledby="mm-receipt-title">
+    <section ref={receiptRef} className="mm-receipt" role="dialog" aria-modal="true" aria-labelledby="mm-receipt-title">
       <header className="mm-receipt-header">
         <span className="mm-receipt-brand">ZERO WASTENET</span>
         <h2 id="mm-receipt-title">{sale.store_name || "Store receipt"}</h2>
@@ -217,22 +348,25 @@ function SaleReceipt({ sale, onClose }) {
       </section>
       <table className="mm-receipt-items">
         <thead><tr><th>Sl.</th><th>Product</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr></thead>
-        <tbody><tr>
-          <td>1</td>
-          <td><strong>{sale.product_name || sale.product_id}</strong><small>ID {sale.product_id}</small></td>
-          <td>{number(sale.quantity_sold)}{sale.unit ? ` ${sale.unit}` : ""}</td>
-          <td>{receiptCurrency(sale.selling_price)}</td>
-          <td>{receiptCurrency(amount)}</td>
-        </tr></tbody>
+        <tbody>{items.map((item, index) => (
+          <tr key={item.sale_id || item.product_id || index}>
+            <td>{index + 1}</td>
+            <td><strong>{item.product_name || item.product_id}</strong><small>ID {item.product_id}</small></td>
+            <td>{number(item.quantity_sold)}{item.unit ? ` ${item.unit}` : ""}</td>
+            <td>{receiptCurrency(item.selling_price)}</td>
+            <td>{receiptCurrency(item.total_amount ?? Number(item.quantity_sold) * Number(item.selling_price))}</td>
+          </tr>
+        ))}</tbody>
       </table>
       <section className="mm-receipt-summary" aria-label="Bill summary">
         <div><span>Subtotal</span><strong>{receiptCurrency(amount)}</strong></div>
         <div className="grand-total"><span>Grand total</span><strong>{receiptCurrency(amount)}</strong></div>
       </section>
       <p className="mm-receipt-thanks">Thank you for your purchase!</p>
+      {printError && <p className="mm-notice is-error" role="alert">{printError}</p>}
       <div className="mm-receipt-actions">
         <button type="button" className="mm-button light" onClick={onClose}>Close</button>
-        <button type="button" className="mm-button primary" onClick={() => window.print()}><Printer size={15} /> Print receipt</button>
+        <button type="button" className="mm-button primary" onClick={printReceipt}><Printer size={15} /> Print receipt</button>
       </div>
     </section>
   </div>;
@@ -246,17 +380,20 @@ export function SalesManagement({ products = [], stores = [], batches = [], onRe
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState("");
   const [receipt, setReceipt] = useState(null);
-  const [values, setValues] = useState({ store_id: stores[0]?.store_id || "", product_id: "", quantity_sold: "1" });
+  const [cart, setCart] = useState([]);
+  const [manualBarcode, setManualBarcode] = useState("");
+  const [scanError, setScanError] = useState("");
+  const productSelectRef = useRef(null);
   const savingRef = useRef(false);
   const notice = useMessage();
   const recordedBy = useMemo(() => getCurrentProfileName(), []);
   const today = getLocalDateKey();
-  const selectedStoreId = values.store_id || stores[0]?.store_id || "";
+  const selectedStoreId = stores[0]?.store_id || "";
 
   async function load() {
     setLoading(true); notice.clear();
     try { const response = await getSales(); setSales(Array.isArray(response.data) ? response.data : []); }
-    catch (error) { notice.setError(errorText(error)); }
+    catch (error) { notice.setError(salesErrorText(error)); }
     finally { setLoading(false); }
   }
   useEffect(() => { load(); }, []);
@@ -281,103 +418,170 @@ export function SalesManagement({ products = [], stores = [], batches = [], onRe
     () => products.filter((product) => saleableStock.get(String(product.product_id)) > 0),
     [products, saleableStock],
   );
-  const selectedProductId = availableProducts.some(
-    (product) => String(product.product_id) === String(values.product_id),
-  ) ? values.product_id : "";
-  const selectedProduct = availableProducts.find(
-    (product) => String(product.product_id) === String(selectedProductId),
-  );
-  const storedPrice = selectedProduct?.unit_price;
-  const price = storedPrice === null || storedPrice === undefined || storedPrice === ""
-    ? Number.NaN
-    : Number(storedPrice);
-  const hasValidPrice = Number.isFinite(price) && price >= 0;
-  const quantitySold = Number(values.quantity_sold);
-  const hasValidQuantity = Number.isInteger(quantitySold) && quantitySold > 0;
-  const totalAmount = hasValidPrice && hasValidQuantity ? quantitySold * price : null;
+  const cartRows = useMemo(() => cart.map((line) => {
+    const product = availableProducts.find((item) => String(item.product_id) === String(line.product_id));
+    const quantity = Number(line.quantity);
+    const price = product?.unit_price === null || product?.unit_price === undefined || product?.unit_price === ""
+      ? Number.NaN
+      : Number(product.unit_price);
+    return {
+      ...line,
+      product,
+      quantity,
+      price,
+      subtotal: Number.isFinite(quantity) && quantity > 0 && Number.isFinite(price) ? quantity * price : 0,
+    };
+  }), [cart, availableProducts]);
+  const grandTotal = cartRows.reduce((sum, line) => sum + line.subtotal, 0);
 
+  const historySales = useMemo(() => groupSalesHistory(sales), [sales]);
   const filteredSales = useMemo(() => {
     const query = search.trim().toLowerCase();
-    return sales.filter((sale) => !query || [sale.sale_id, sale.product_name, sale.product_id, sale.store_name, sale.store_id].some((value) => String(value ?? "").toLowerCase().includes(query)));
-  }, [sales, search]);
+    return historySales.filter((sale) => !query || [
+      sale.sale_id,
+      sale.product_name,
+      sale.store_name,
+      sale.store_id,
+      ...(sale.receipt?.items || []).flatMap((item) => [item.product_name, item.product_id]),
+    ].some((value) => String(value ?? "").toLowerCase().includes(query)));
+  }, [historySales, search]);
   const revenue = sales.reduce((sum, sale) => sum + Number(sale.total_amount ?? Number(sale.quantity_sold || 0) * Number(sale.selling_price || 0)), 0);
   const units = sales.reduce((sum, sale) => sum + Number(sale.quantity_sold || 0), 0);
 
-  function changeStore(storeId) {
-    setValues((current) => ({ ...current, store_id: storeId, product_id: "", quantity_sold: "1" }));
-    void onRefresh();
+  function addProduct(productId) {
+    if (!availableProducts.some((product) => String(product.product_id) === String(productId))) {
+      setScanError("Product not registered or has no unexpired stock.");
+      return false;
+    }
+    setScanError("");
+    setCart((current) => {
+      const existing = current.find((line) => String(line.product_id) === String(productId));
+      if (existing) {
+        return current.map((line) => String(line.product_id) === String(productId)
+          ? { ...line, quantity: String(Number(line.quantity || 0) + 1) }
+          : line);
+      }
+      return [...current, { key: `${productId}-${Date.now()}`, product_id: productId, quantity: "1" }];
+    });
+    return true;
+  }
+
+  function handleProductScan(rawValue) {
+    const scanned = parseProductScan(rawValue);
+    const raw = String(rawValue ?? "").trim();
+    const normalizeReference = (value) => String(value ?? "").trim().toLocaleLowerCase();
+    const directMatches = products.filter((item) => {
+      const id = String(item.product_id ?? "");
+      const barcode = String(item.barcode ?? item.barcode_number ?? "");
+      return (scanned.product_id && normalizeReference(id) === normalizeReference(scanned.product_id))
+        || (scanned.barcode && barcode && normalizeReference(barcode) === normalizeReference(scanned.barcode))
+        || normalizeReference(id) === normalizeReference(raw)
+        || normalizeReference(barcode) === normalizeReference(raw);
+    });
+    const nameReference = scanned.product_name || raw;
+    const nameMatches = directMatches.length
+      ? []
+      : products.filter((item) => normalizeReference(item.product_name) === normalizeReference(nameReference));
+    const matches = directMatches.length ? directMatches : nameMatches;
+    if (matches.length > 1) {
+      const message = "More than one registered product matches this name. Select the correct product manually.";
+      setScanError(message);
+      throw new Error(message);
+    }
+    const product = matches[0];
+    if (!product) {
+      const message = "Product not registered. Please add it in Product Management.";
+      setScanError(message);
+      throw new Error(message);
+    }
+    if (!availableProducts.some((item) => String(item.product_id) === String(product.product_id))) {
+      const message = `${product.product_name} is registered, but has no unexpired stock available for sale.`;
+      setScanError(message);
+      throw new Error(message);
+    }
+    addProduct(product.product_id);
+    setManualBarcode("");
+    return { populatedFields: ["product"] };
+  }
+
+  function submitManualBarcode(event) {
+    event.preventDefault();
+    if (!manualBarcode.trim()) return;
+    try {
+      handleProductScan(manualBarcode);
+    } catch (error) {
+      setScanError(error?.message || "Unable to find a registered product.");
+    }
   }
 
   async function submit(event) {
     event.preventDefault();
     if (savingRef.current) return;
     notice.clear();
-    if (!selectedStoreId || !stores.some((store) => String(store.store_id) === String(selectedStoreId))) {
-      notice.setError("Select a valid registered store.");
+    if (!selectedStoreId) {
+      notice.setError("No authenticated store profile is available.");
       return;
     }
-    if (!selectedProduct) {
-      notice.setError("Select a registered product with unexpired stock at this store.");
+    if (!cartRows.length) {
+      notice.setError("Add at least one product to the sale.");
       return;
     }
-    if (!hasValidPrice) {
-      notice.setError("This product has no valid stored selling price. Update its product record before recording a sale.");
-      return;
-    }
-    if (!hasValidQuantity) {
-      notice.setError("Enter a whole quantity greater than zero.");
-      return;
+    for (const line of cartRows) {
+      if (!line.product) {
+        notice.setError("A selected product is no longer available.");
+        return;
+      }
+      if (!Number.isInteger(line.quantity) || line.quantity <= 0) {
+        notice.setError("Every quantity must be a whole number greater than zero.");
+        return;
+      }
+      if (!Number.isFinite(line.price) || line.price < 0) {
+        notice.setError(`${line.product.product_name} has no valid stored selling price.`);
+        return;
+      }
+      if (line.quantity > Number(saleableStock.get(String(line.product_id)) || 0)) {
+        notice.setError(`Requested quantity for ${line.product.product_name} exceeds available unexpired stock.`);
+        return;
+      }
     }
 
     savingRef.current = true;
     setSaving(true);
     try {
-      const response = await createSale({
-        store_id: selectedStoreId,
-        product_id: selectedProduct.product_id,
-        quantity_sold: quantitySold,
-        selling_price: null,
+      const response = await createBulkSale({
+        items: cartRows.map((line) => ({
+          product_id: line.product_id,
+          quantity_sold: line.quantity,
+          selling_price: null,
+        })),
       });
       const saved = response?.data;
-      const savedPrice = Number(saved?.selling_price);
-      const savedTotal = Number(saved?.total_amount);
-      const savedQuantity = Number(saved?.quantity_sold);
-      const hasPersistedDetails = saved
-        && saved.sale_id !== undefined
-        && saved.sale_id !== null
-        && String(saved.sale_id).trim() !== ""
-        && saved.selling_price !== undefined
-        && saved.selling_price !== null
-        && saved.selling_price !== ""
-        && Number.isFinite(savedPrice)
-        && savedPrice >= 0
-        && saved.total_amount !== undefined
-        && saved.total_amount !== null
-        && saved.total_amount !== ""
-        && Number.isFinite(savedTotal)
-        && savedTotal >= 0
-        && savedQuantity === quantitySold
-        && Boolean(saved.created_at)
-        && !Number.isNaN(new Date(saved.created_at).getTime());
-      if (!hasPersistedDetails) {
-        setShowForm(false);
-        setValues((current) => ({ ...current, product_id: "", quantity_sold: "1" }));
-        await load();
-        await onRefresh();
-        notice.setError("The server accepted the sale but returned incomplete receipt details. Check sales history before attempting another sale.");
-        return;
+      if (!saved?.transaction_id || !Array.isArray(saved.items) || !saved.items.length) {
+        throw new Error("The server accepted the sale but returned incomplete receipt details.");
       }
-
-      setReceipt(receiptSaleData({
-        ...saved,
-        store_id: selectedStoreId,
-        product_id: selectedProduct.product_id,
-      }, stores, products, recordedBy));
+      const receiptItems = saved.items.map((item) => receiptSaleData(item, stores, products, recordedBy));
+      const savedReceipt = {
+        ...receiptItems[0],
+        transaction_id: saved.transaction_id,
+        sale_id: saved.transaction_id,
+        grand_total: saved.grand_total,
+        items: receiptItems,
+      };
+      let receiptCached = true;
+      try {
+        saveReceiptCache(savedReceipt);
+      } catch (cacheError) {
+        receiptCached = false;
+        if (import.meta.env.DEV) console.error("Unable to save receipt for later reprinting.", cacheError);
+      }
+      setReceipt(savedReceipt);
       setShowForm(false);
-      setValues((current) => ({ ...current, product_id: "", quantity_sold: "1" }));
+      setCart([]);
       await load(); await onRefresh();
-      notice.setMessage("Sale recorded. The server confirmed the stock deduction.");
-    } catch (error) { notice.setError(errorText(error)); }
+      notice.setMessage(receiptCached
+        ? "Sale recorded. FEFO stock deducted once."
+        : "Sale recorded, but this receipt could not be cached for reprinting after a page refresh.");
+    } catch (error) { notice.setError(salesErrorText(error)); }
     finally { savingRef.current = false; setSaving(false); }
   }
 
@@ -385,7 +589,7 @@ export function SalesManagement({ products = [], stores = [], batches = [], onRe
     <PageHeading title="Sales management" description="Record store sales, review transaction history and deduct stock from the earliest-expiring eligible batches." icon={ShoppingCart} action={<div className="mm-heading-actions"><button className="mm-button light" type="button" onClick={load} disabled={loading}><RefreshCw size={15} /> Refresh sales</button><button className="mm-button primary" onClick={() => setShowForm((open) => !open)} type="button" aria-expanded={showForm}><Plus size={16} /> {showForm ? "Close sale form" : "Record sale"}</button></div>} />
     <Notice {...notice} onDismiss={notice.clear} />
     <section className="mm-stat-grid">
-      <StatCard label="Sales transactions" value={loading ? "—" : number(sales.length)} note="Transactions returned by the API" icon={ShoppingCart} />
+      <StatCard label="Sales transactions" value={loading ? "—" : number(historySales.length)} note="Bills returned by the API" icon={ShoppingCart} />
       <StatCard label="Units sold" value={loading ? "—" : number(units)} note="Across the loaded sales history" icon={Package} tone="blue" />
       <StatCard label="Gross sales in loaded history" value={loading ? "—" : currency(revenue)} note="Based on up to 250 returned transactions" icon={CircleDollarSign} tone="purple" />
       <StatCard label="Stores represented" value={loading ? "—" : number(new Set(sales.map((sale) => sale.store_id)).size)} note="Stores with recorded sales" icon={Store} tone="orange" />
@@ -394,16 +598,37 @@ export function SalesManagement({ products = [], stores = [], batches = [], onRe
       <section className="mm-panel mm-form-panel mm-sale-dialog" role="dialog" aria-modal="true" aria-labelledby="mm-sale-form-title">
         <div className="mm-panel-heading"><div><h3 id="mm-sale-form-title">Record a sale</h3><p>Choose an in-stock registered product. Stock is deducted by the backend after validation.</p></div><button className="mm-close" onClick={() => !saving && setShowForm(false)} type="button" disabled={saving} aria-label="Close sale form">×</button></div>
         <form className="mm-form-grid" onSubmit={submit}>
-          {!stores.length && <div className="mm-sale-form-blocker wide" role="alert">No authenticated store profile is available.</div>}
-          <label>Store<select required value={selectedStoreId} onChange={(event) => changeStore(event.target.value)} disabled={saving}><option value="">Select store</option>{stores.map((store) => <option key={store.store_id} value={store.store_id}>{store.store_name} ({store.store_id})</option>)}</select></label>
-          <label>Product<select required value={selectedProductId} onChange={(event) => setValues((current) => ({ ...current, product_id: event.target.value, quantity_sold: "1" }))} disabled={saving || !selectedStoreId}><option value="">Select an in-stock product</option>{availableProducts.map((product) => <option key={product.product_id} value={product.product_id}>{product.product_name} ({product.product_id}) · {number(saleableStock.get(String(product.product_id)))} {product.unit || "units"} available</option>)}</select></label>
+          {!selectedStoreId && <div className="mm-sale-form-blocker wide" role="alert">No authenticated store profile is available.</div>}
+          {scanError && <div className="mm-sale-form-blocker wide" role="alert">{scanError}</div>}
+          <div className="wide">
+            <BarcodeScanner onScan={handleProductScan} buttonLabel="Scan product barcode or QR" continuous />
+          </div>
+          <div className="mm-form-grid wide">
+            <label className="wide">Manual barcode or product ID
+              <input value={manualBarcode} onChange={(event) => setManualBarcode(event.target.value)} placeholder="Enter barcode or product ID" />
+            </label>
+            <div className="mm-form-actions wide"><button className="mm-button light" type="button" disabled={saving || !manualBarcode.trim()} onClick={submitManualBarcode}>Find product</button></div>
+          </div>
+          <label className="wide">Add registered product
+            <select ref={productSelectRef} value="" onChange={(event) => event.target.value && addProduct(event.target.value)} disabled={saving || !selectedStoreId}>
+              <option value="">Select an in-stock product</option>
+              {availableProducts.map((product) => <option key={product.product_id} value={product.product_id}>{product.product_name} ({product.product_id}) · {number(saleableStock.get(String(product.product_id)))} {product.unit || "units"} available</option>)}
+            </select>
+          </label>
+          <div className="wide"><button type="button" className="mm-button primary" disabled={saving || !availableProducts.length} onClick={() => { productSelectRef.current?.focus(); productSelectRef.current?.click(); }}>Add another product</button></div>
           {selectedStoreId && !availableProducts.length && <div className="mm-sale-form-blocker wide" role="status">No unexpired stock is currently available for sale at this store.</div>}
-          <label>Quantity sold{selectedProduct?.unit ? ` (${selectedProduct.unit})` : ""}<input required type="number" min="1" step="1" value={values.quantity_sold} onChange={(event) => setValues((current) => ({ ...current, quantity_sold: event.target.value }))} disabled={saving || !selectedProduct} /></label>
-          <label>Selling price per unit<input type="text" readOnly aria-readonly="true" value={hasValidPrice ? receiptCurrency(price) : ""} placeholder={selectedProduct ? "No valid stored price" : "Select a product"} /></label>
-          {selectedProduct && !hasValidPrice && <div className="mm-sale-form-blocker wide" role="alert">This product has no valid stored selling price. Update its Product Management record before selling it.</div>}
-          <div className="mm-sale-total wide"><span>Item amount / Grand total</span><strong>{totalAmount === null ? "—" : receiptCurrency(totalAmount)}</strong></div>
+          {cartRows.length > 0 && <div className="mm-table-wrap wide"><table className="mm-table"><thead><tr><th>Product</th><th>Quantity</th><th>Unit price</th><th>Subtotal</th><th>Action</th></tr></thead><tbody>
+            {cartRows.map((line) => <tr key={line.key}>
+              <td><strong>{line.product?.product_name}</strong><small>{line.product_id}</small></td>
+              <td><input type="number" min="1" step="1" value={line.quantity} disabled={saving} onChange={(event) => setCart((current) => current.map((item) => item.key === line.key ? { ...item, quantity: event.target.value } : item))} /></td>
+              <td>{receiptCurrency(line.price)}</td>
+              <td><strong>{receiptCurrency(line.subtotal)}</strong></td>
+              <td><button type="button" className="mm-button light small" disabled={saving} onClick={() => setCart((current) => current.filter((item) => item.key !== line.key))}>Remove</button></td>
+            </tr>)}
+          </tbody></table></div>}
+          <div className="mm-sale-total wide"><span>Grand total</span><strong>{receiptCurrency(grandTotal)}</strong></div>
           <div className="mm-form-note wide">The server checks current unexpired stock and deducts it using FEFO. Printing a receipt never creates or changes a sale.</div>
-          <div className="mm-form-actions"><button className="mm-button light" type="button" onClick={() => !saving && setShowForm(false)} disabled={saving}>Cancel</button><button className="mm-button primary" type="submit" disabled={saving || !selectedProduct || !hasValidPrice || !hasValidQuantity}>{saving ? "Saving…" : "Save sale"}</button></div>
+          <div className="mm-form-actions"><button className="mm-button light" type="button" onClick={() => !saving && setShowForm(false)} disabled={saving}>Cancel</button><button className="mm-button primary" type="submit" disabled={saving || !cartRows.length || !selectedStoreId}>{saving ? "Saving…" : "Save sale"}</button></div>
         </form>
       </section>
     </div>}
@@ -411,11 +636,11 @@ export function SalesManagement({ products = [], stores = [], batches = [], onRe
       <div className="mm-panel-heading"><div><h3>Sales history</h3><p>Latest persisted transactions returned by the API (maximum 250).</p></div><label className="mm-search"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search product, store or ID" /></label></div>
       {loading ? <LoadingLine text="Loading sales history…" /> : <DataTable rows={filteredSales} emptyTitle="No sales records" emptyDetail="Record a sale to begin building transaction history." columns={[
         { key: "sale_id", label: "Sale ID" }, { key: "sale_date", label: "Date", render: (row) => dateLabel(row.sale_date) },
-        { key: "product_name", label: "Product", render: (row) => <strong>{row.product_name || row.product_id}</strong> },
+        { key: "product_name", label: "Product", render: (row) => <div><strong>{row.receipt.items.length > 1 ? `${row.receipt.items.length} products in bill` : row.product_name || row.product_id}</strong>{row.receipt.items.length > 1 && <small>{row.receipt.items.map((item) => `${item.product_name || item.product_id} × ${number(item.quantity_sold)}`).join(", ")}</small>}</div> },
         { key: "store_name", label: "Store", render: (row) => row.store_name || row.store_id },
-        { key: "quantity_sold", label: "Quantity" }, { key: "selling_price", label: "Unit price", render: (row) => currency(row.selling_price) },
+        { key: "quantity_sold", label: "Quantity", render: (row) => row.receipt.items.length > 1 ? `${row.receipt.items.length} product lines` : number(row.quantity_sold) }, { key: "selling_price", label: "Unit price", render: (row) => row.receipt.items.length > 1 ? "Multiple" : currency(row.selling_price) },
         { key: "total_amount", label: "Total", render: (row) => <strong>{currency(row.total_amount)}</strong> },
-        { key: "bill", label: "Receipt", render: (row) => <button type="button" className="mm-button light small" onClick={() => setReceipt(receiptSaleData(row, stores, products))}><Printer size={13} /> View receipt</button> },
+        { key: "bill", label: "Receipt", render: (row) => <button type="button" className="mm-button light small" onClick={() => setReceipt(row.receipt)}><Printer size={13} /> View receipt</button> },
       ]} />}
     </section>
     {receipt && <SaleReceipt sale={receipt} onClose={() => setReceipt(null)} />}
@@ -471,7 +696,7 @@ export function ForecastManagement({ stores = [] }) {
   return <div className="mm-page">
     <PageHeading title="AI demand forecast" description="Review the saved 7-day demand predictions generated by the backend forecasting pipeline." icon={BrainCircuit} action={<button className="mm-button light" type="button" onClick={() => load()}><RefreshCw size={15} /> Refresh forecast</button>} />
     <Notice {...notice} onDismiss={notice.clear} />
-    <section className="mm-panel mm-filter-panel"><label className="mm-select-field">Store view<select value={storeId} onChange={(event) => { setStoreId(event.target.value); load(event.target.value); }}><option value="">All stores</option>{stores.map((store) => <option value={store.store_id} key={store.store_id}>{store.store_name}</option>)}</select></label><span className="mm-source-label">Source: {forecast.source || "Backend forecast output"}</span><span className="mm-source-label">Last forecast date: {dateLabel(forecast.generated_through)}</span></section>
+    <section className="mm-panel mm-filter-panel"><span className="mm-source-label">Authenticated store forecast</span><span className="mm-source-label">Source: {forecast.source || "Backend forecast output"}</span><span className="mm-source-label">Last forecast date: {dateLabel(forecast.generated_through)}</span></section>
     {forecast.is_stale && <div className="mm-inline-warning"><AlertTriangle size={18} /><div><strong>The saved forecast is older than today.</strong><span>Refresh reloads the saved file. To generate current predictions, run your existing backend 7-day forecast pipeline first.</span></div></div>}
     <section className="mm-stat-grid"><StatCard label="Predicted units" value={loading ? "—" : number(total)} note="Sum of rows in the selected view" icon={BrainCircuit} /><StatCard label="Forecast records" value={loading ? "—" : number(rows.length)} note="Store and product prediction rows" icon={ClipboardList} tone="blue" /><StatCard label="Products forecast" value={loading ? "—" : number(productsCount)} note="Distinct products represented" icon={Package} tone="purple" /><StatCard label="Forecast horizon" value={loading ? "—" : number(daily.length)} note="Distinct forecast dates in file" icon={CalendarClock} tone="orange" /></section>
     <section className="mm-panel"><div className="mm-panel-heading"><div><h3>Daily predicted demand</h3><p>Predicted units aggregated across the selected stores and products.</p></div></div>
@@ -746,7 +971,7 @@ export function LegacyCommunityManagement({ products = [], stores = [], batches 
     </section>
     {showOffer && <section className="mm-panel mm-form-panel"><div className="mm-panel-heading"><div><h3>Publish surplus stock</h3><p>Choose a batch with remaining quantity and set the quantity available to other stores.</p></div><button className="mm-close" type="button" onClick={() => setShowOffer(false)}>×</button></div>
       <form className="mm-form-grid" onSubmit={publish}>
-        <label>Offering store<select required value={offerValues.store_id} onChange={(event) => setOfferValues((v) => ({ ...v, store_id: event.target.value, batch_id: "" }))}><option value="">Select store</option>{stores.map((store) => <option key={store.store_id} value={store.store_id}>{store.store_name}</option>)}</select></label>
+        <label>Offering store<input value={stores[0]?.store_name || "Authenticated store"} readOnly /></label>
         <label>Product<select required value={offerValues.product_id} onChange={(event) => setOfferValues((v) => ({ ...v, product_id: event.target.value, batch_id: "" }))}><option value="">Select product</option>{products.map((product) => <option key={product.product_id} value={product.product_id}>{product.product_name}</option>)}</select></label>
         <label>Source batch<select required value={offerValues.batch_id} onChange={(event) => setOfferValues((v) => ({ ...v, batch_id: event.target.value }))}><option value="">Select batch</option>{availableBatches.map((batch) => <option key={batch.batch_id} value={batch.batch_id}>{batch.batch_code} · {batch.quantity_remaining} remaining · expires {dateLabel(batch.expiry_date)}</option>)}</select></label>
         <label>Quantity offered<input type="number" required min="1" max={availableBatches.find((b) => String(b.batch_id) === String(offerValues.batch_id))?.quantity_remaining || undefined} value={offerValues.quantity_available} onChange={(event) => setOfferValues((v) => ({ ...v, quantity_available: event.target.value }))} /></label>
@@ -758,7 +983,7 @@ export function LegacyCommunityManagement({ products = [], stores = [], batches 
     </section>}
     {requestOffer && <section className="mm-panel mm-form-panel"><div className="mm-panel-heading"><div><h3>Request {requestOffer.product_name}</h3><p>Offer from {requestOffer.store_name}. {requestOffer.quantity_available} units available.</p></div><button className="mm-close" type="button" onClick={() => setRequestOffer(null)}>×</button></div>
       <form className="mm-form-grid" onSubmit={submitRequest}>
-        <label>Your store<select required value={requestValues.requesting_store_id} onChange={(event) => setRequestValues((v) => ({ ...v, requesting_store_id: event.target.value }))}><option value="">Select your store</option>{stores.filter((store) => String(store.store_id) !== String(requestOffer.store_id)).map((store) => <option key={store.store_id} value={store.store_id}>{store.store_name}</option>)}</select></label>
+        <label>Your store<input value={stores[0]?.store_name || "Authenticated store"} readOnly /></label>
         <label>Quantity requested<input type="number" required min="1" max={requestOffer.quantity_available} value={requestValues.quantity_requested} onChange={(event) => setRequestValues((v) => ({ ...v, quantity_requested: event.target.value }))} /></label>
         <label className="wide">Message<textarea rows="2" value={requestValues.message} onChange={(event) => setRequestValues((v) => ({ ...v, message: event.target.value }))} placeholder="Optional message to the offering store" /></label>
         <div className="mm-form-actions"><button className="mm-button light" type="button" onClick={() => setRequestOffer(null)}>Cancel</button><button className="mm-button primary" type="submit" disabled={saving}>{saving ? "Submitting…" : "Submit request"}</button></div>
@@ -1310,7 +1535,7 @@ export function SettingsManagement({ stores = [], storesLoading = false, onRefre
     <section className="mm-panel mm-settings-panel">
       <div className="mm-panel-heading"><div><h3>Store profile</h3><p>Keep the contact and location details accurate so other stores can reach you when they submit or receive a purchase request.</p></div></div>
       {storesLoading ? <LoadingLine text="Loading store profile…" /> : stores.length === 0 ? <EmptyState title="No store profile available" detail="A store profile must be connected before these settings can be edited." /> : <form className="mm-form-grid" onSubmit={submit}>
-        <label className="wide">Select store<select value={storeId} onChange={(event) => setStoreId(event.target.value)}>{stores.map((store) => <option key={store.store_id} value={store.store_id}>{store.store_name} ({store.store_id})</option>)}</select></label>
+        <label className="wide">Assigned store<input value={stores[0] ? `${stores[0].store_name} (${stores[0].store_id})` : "Authenticated store unavailable"} readOnly /></label>
         <label>Store name<input required minLength="2" value={values.store_name} onChange={(event) => setValues((v) => ({ ...v, store_name: event.target.value }))} /></label>
         <label>Phone<input value={values.phone} onChange={(event) => setValues((v) => ({ ...v, phone: event.target.value }))} /></label>
         <label className="wide">Address<textarea required minLength="3" rows="3" value={values.address} onChange={(event) => setValues((v) => ({ ...v, address: event.target.value }))} /></label>

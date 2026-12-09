@@ -34,6 +34,7 @@ function ProtectedRoute({ allowedRole, children }) {
         if (active) setState({ loading: false, profile: response.data || null });
       } catch {
         localStorage.removeItem("zerowastenet_access_token");
+        localStorage.removeItem("zerowastenet_refresh_token");
         localStorage.removeItem("zerowastenet_profile");
         if (active) setState({ loading: false, profile: null });
       }

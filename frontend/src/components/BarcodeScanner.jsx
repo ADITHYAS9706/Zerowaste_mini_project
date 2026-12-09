@@ -38,7 +38,7 @@ function waitForVideoFrames(video, timeout = 10000) {
   });
 }
 
-export default function BarcodeScanner({ onScan, buttonLabel = "Scan barcode or QR" }) {
+export default function BarcodeScanner({ onScan, buttonLabel = "Scan barcode or QR", continuous = false }) {
   const [scanning, setScanning] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
@@ -57,6 +57,7 @@ export default function BarcodeScanner({ onScan, buttonLabel = "Scan barcode or 
   const streamRef = useRef(null);
   const handledRef = useRef(false);
   const scanIdRef = useRef(0);
+  const absenceTimerRef = useRef(null);
 
   function releaseCamera(controls = controlsRef.current) {
     const stream = streamRef.current;
@@ -75,6 +76,8 @@ export default function BarcodeScanner({ onScan, buttonLabel = "Scan barcode or 
 
   function stopScanner(status = "Camera stopped.") {
     scanIdRef.current += 1;
+    clearTimeout(absenceTimerRef.current);
+    absenceTimerRef.current = null;
     releaseCamera();
     setVideoStats({ width: 0, height: 0, readyState: 0, playing: false, streamAttached: false });
     setScanning(false);
@@ -105,6 +108,7 @@ export default function BarcodeScanner({ onScan, buttonLabel = "Scan barcode or 
     navigator.mediaDevices?.addEventListener?.("devicechange", refreshCameras);
     return () => {
       navigator.mediaDevices?.removeEventListener?.("devicechange", refreshCameras);
+      clearTimeout(absenceTimerRef.current);
       scanIdRef.current += 1;
       releaseCamera();
     };
@@ -120,8 +124,10 @@ export default function BarcodeScanner({ onScan, buttonLabel = "Scan barcode or 
         populatedFields: outcome?.populatedFields || [],
       });
       setSuccess("Scan decoded. Review the detected details and complete any missing fields.");
+      return true;
     } catch (callbackError) {
       setError(callbackError?.message || "The decoded value could not be processed.");
+      return false;
     }
   }
 
@@ -219,7 +225,20 @@ export default function BarcodeScanner({ onScan, buttonLabel = "Scan barcode or 
           if (import.meta.env.DEV) setDecodeIssue(`${decodeError.name}: ${decodeError.message}`);
           setError(`ZXing could not decode the current camera frame: ${decodeError.message || decodeError.name}.`);
         }
-        if (!result || handledRef.current || scanIdRef.current !== scanId) return;
+        if (scanIdRef.current !== scanId) return;
+        if (!result) {
+          if (continuous && handledRef.current && !absenceTimerRef.current) {
+            absenceTimerRef.current = setTimeout(() => {
+              absenceTimerRef.current = null;
+              handledRef.current = false;
+              setSuccess("Ready for the next product. Position another code in view.");
+            }, 900);
+          }
+          return;
+        }
+        clearTimeout(absenceTimerRef.current);
+        absenceTimerRef.current = null;
+        if (handledRef.current) return;
         const rawValue = result.getText();
         if (!rawValue) {
           setDecodeIssue("ZXing detected a code but returned an empty payload.");
@@ -227,6 +246,15 @@ export default function BarcodeScanner({ onScan, buttonLabel = "Scan barcode or 
           return;
         }
         handledRef.current = true;
+        const format = result.getBarcodeFormat()?.toString() || "Unknown";
+        if (continuous) {
+          void handleProcessedScan(rawValue, format).then((processed) => {
+            if (processed && scanIdRef.current === scanId) {
+              setSuccess("Product added to the bill. Move the code out of view to scan another.");
+            }
+          });
+          return;
+        }
         scanIdRef.current += 1;
         setVideoStats({
           width: video.videoWidth,
@@ -240,7 +268,6 @@ export default function BarcodeScanner({ onScan, buttonLabel = "Scan barcode or 
         setStarting(false);
         setCameraStatus("Camera stopped.");
         setActiveCameraId("");
-        const format = result.getBarcodeFormat()?.toString() || "Unknown";
         setScanResult({
           rawValue,
           format,
