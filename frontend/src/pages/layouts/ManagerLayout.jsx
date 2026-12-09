@@ -35,9 +35,12 @@ export default function ManagerLayout({
   activePage = "dashboard",
   onNavigate = () => {},
   onRefresh = () => {},
+  refreshLoading = false,
   children,
 }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  let profile = null;
+  try { profile = JSON.parse(localStorage.getItem("zerowastenet_profile") || "null"); } catch {}
   const activeLabel =
     managerNavigation.find((item) => item.id === activePage)?.label || "Dashboard";
 
@@ -125,16 +128,17 @@ export default function ManagerLayout({
               className="icon-button"
               type="button"
               onClick={onRefresh}
+              disabled={refreshLoading}
               title="Refresh data"
               aria-label="Refresh data"
             >
               <RefreshCw size={18} />
             </button>
             <div className="profile">
-              <div className="avatar">MG</div>
+              <div className="avatar">{profile?.full_name?.slice(0, 2).toUpperCase() || "MG"}</div>
               <div>
-                <strong>Store Manager</strong>
-                <span>Manager account</span>
+                <strong>{profile?.full_name || "Store Manager"}</strong>
+                <span>{profile?.store_name || "Manager account"}</span>
               </div>
             </div>
           </div>

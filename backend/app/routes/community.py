@@ -191,7 +191,10 @@ def get_notifications(profile=Depends(get_authenticated_profile)):
         return [dict(row) for row in rows]
     except Exception as error:
         print("Community notifications error:", repr(error))
-        raise HTTPException(status_code=500, detail="Unable to retrieve notifications")
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to retrieve notifications. Apply backend/sql/manager_modules.sql to create the community notification table.",
+        )
 
 
 @router.patch("/notifications/{notification_id}/read")

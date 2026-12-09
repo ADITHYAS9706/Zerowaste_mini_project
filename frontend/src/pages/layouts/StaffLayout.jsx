@@ -1,4 +1,4 @@
-import { Boxes, LayoutDashboard, Warehouse, ShoppingCart, CalendarClock, LogOut, Menu, Settings, X } from "lucide-react";
+import { Boxes, LayoutDashboard, Warehouse, ShoppingCart, CalendarClock, LogOut, Menu, RefreshCw, Settings, X } from "lucide-react";
 import { useState } from "react";
 import { logout } from "../../services/auth";
 import "./StaffLayout.css";
@@ -11,7 +11,7 @@ const navigation = [
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
-export default function StaffLayout({ activePage, onNavigate, children, profile }) {
+export default function StaffLayout({ activePage, onNavigate, children, profile, onRefresh = () => {}, refreshing = false }) {
   const [open, setOpen] = useState(false);
 
   return (
@@ -35,7 +35,8 @@ export default function StaffLayout({ activePage, onNavigate, children, profile 
       <main className="staff-main">
         <header className="staff-topbar">
           <button type="button" className="staff-menu" onClick={() => setOpen(true)} aria-label="Open menu"><Menu size={20} /></button>
-          <div><span>Assigned store</span><strong>{profile?.store_id || "Loading..."}</strong></div>
+          <button type="button" className="staff-menu" onClick={onRefresh} disabled={refreshing} aria-label="Refresh store data" title="Refresh store data"><RefreshCw size={18} /></button>
+          <div><span>Assigned store</span><strong>{profile?.store_name || profile?.store_id || "Loading..."}</strong></div>
           <div className="staff-profile"><span>{profile?.full_name?.slice(0, 1) || "S"}</span><div><strong>{profile?.full_name || "Staff"}</strong><small>Store staff</small></div></div>
         </header>
         <section className="staff-content">{children}</section>

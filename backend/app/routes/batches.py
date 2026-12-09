@@ -11,8 +11,9 @@ router = APIRouter(prefix="/batches", tags=["Batches"])
 
 @router.post("/")
 def create_batch(batch: BatchCreate, profile=Depends(get_authenticated_profile)):
-    if batch.store_id != profile["store_id"]:
+    if batch.store_id and batch.store_id != profile["store_id"]:
         raise HTTPException(status_code=403, detail="Cannot create a batch for another store")
+    store_id = profile["store_id"]
     if batch.manufacturing_date and batch.expiry_date:
         try:
             with engine.connect() as connection:
@@ -60,7 +61,7 @@ def create_batch(batch: BatchCreate, profile=Depends(get_authenticated_profile))
                 """),
                 {
                     "batch_id": batch_id,
-                    "store_id": batch.store_id,
+                    "store_id": store_id,
                     "product_id": batch.product_id,
                     "batch_code": batch.batch_code,
                     "quantity_received": batch.quantity_received,

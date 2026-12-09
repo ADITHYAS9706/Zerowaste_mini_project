@@ -3,30 +3,38 @@ import { Barcode, Camera, Square } from "lucide-react";
 import { DecodeHintType } from "@zxing/library";
 import "./BarcodeScanner.css";
 
-export default function BarcodeScanner({ onScan, buttonLabel = "Scan barcode or QR" }) {
+export default function BarcodeScanner({ onScan, buttonLabel = "Scan barcode or QR", continuous = false }) {
   const [scanning, setScanning] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
   const videoRef = useRef(null);
   const controlsRef = useRef(null);
-  const readerRef = useRef(null);
   const handledRef = useRef(false);
   const scanIdRef = useRef(0);
+  const rearmTimerRef = useRef(null);
+  const onScanRef = useRef(onScan);
+  onScanRef.current = onScan;
+
+  function clearRearmTimer() {
+    if (rearmTimerRef.current) {
+      window.clearTimeout(rearmTimerRef.current);
+      rearmTimerRef.current = null;
+    }
+  }
 
   function stopScanner() {
     scanIdRef.current += 1;
+    clearRearmTimer();
     controlsRef.current?.stop();
     controlsRef.current = null;
-    readerRef.current?.reset();
-    readerRef.current = null;
     setScanning(false);
     setStarting(false);
   }
 
   useEffect(() => () => {
     scanIdRef.current += 1;
+    clearRearmTimer();
     controlsRef.current?.stop();
-    readerRef.current?.reset();
   }, []);
 
   async function startScanner() {
@@ -42,23 +50,45 @@ export default function BarcodeScanner({ onScan, buttonLabel = "Scan barcode or 
       const { BrowserMultiFormatReader } = await import("@zxing/browser");
       const hints = new Map([[DecodeHintType.TRY_HARDER, true]]);
       const reader = new BrowserMultiFormatReader(hints, { delayBetweenScanAttempts: 150 });
-      readerRef.current = reader;
       const controls = await reader.decodeFromVideoDevice(
         undefined,
         videoRef.current,
         (result, _decodeError, scanControls) => {
-          if (!result || handledRef.current || scanIdRef.current !== scanId) return;
+          if (scanIdRef.current !== scanId) return;
+          if (continuous) {
+            if (result) {
+              clearRearmTimer();
+              if (handledRef.current) return;
+              const rawValue = result.getText();
+              if (!rawValue) return;
+              handledRef.current = true;
+              try {
+                Promise.resolve(onScanRef.current(rawValue)).catch((callbackError) => {
+                  setError(callbackError?.message || "The scanned value could not be processed.");
+                });
+              } catch (callbackError) {
+                setError(callbackError?.message || "The scanned value could not be processed.");
+              }
+              return;
+            }
+            if (handledRef.current && !rearmTimerRef.current) {
+              rearmTimerRef.current = window.setTimeout(() => {
+                if (scanIdRef.current === scanId) handledRef.current = false;
+                rearmTimerRef.current = null;
+              }, 700);
+            }
+            return;
+          }
+          if (!result || handledRef.current) return;
           const rawValue = result.getText();
           if (!rawValue) return;
           handledRef.current = true;
           scanControls.stop();
           controlsRef.current = null;
-          readerRef.current?.reset();
-          readerRef.current = null;
           setScanning(false);
           setStarting(false);
           try {
-            Promise.resolve(onScan(rawValue)).catch((callbackError) => {
+            Promise.resolve(onScanRef.current(rawValue)).catch((callbackError) => {
               setError(callbackError?.message || "The scanned value could not be processed.");
             });
           } catch (callbackError) {
@@ -67,9 +97,8 @@ export default function BarcodeScanner({ onScan, buttonLabel = "Scan barcode or 
         },
       );
 
-      if (handledRef.current || scanIdRef.current !== scanId) {
+      if ((!continuous && handledRef.current) || scanIdRef.current !== scanId) {
         controls.stop();
-        reader.reset();
         return;
       }
       controlsRef.current = controls;
@@ -77,8 +106,6 @@ export default function BarcodeScanner({ onScan, buttonLabel = "Scan barcode or 
       setStarting(false);
     } catch (scanError) {
       if (scanIdRef.current !== scanId) return;
-      readerRef.current?.reset();
-      readerRef.current = null;
       controlsRef.current = null;
       setScanning(false);
       setStarting(false);
@@ -94,7 +121,9 @@ export default function BarcodeScanner({ onScan, buttonLabel = "Scan barcode or 
     <section className="barcode-scanner">
       <div className="barcode-scanner-copy">
         <h3><Barcode size={18} /> Scan barcode or QR code</h3>
-        <p>Scan a product label to fill the barcode and any product details encoded in its QR code.</p>
+        <p>{continuous
+          ? "Keep scanning to add products to this bill. Move each barcode out of view before scanning it again."
+          : "Scan a product label to fill the barcode and any product details encoded in its QR code."}</p>
       </div>
       {scanning || starting
         ? <button type="button" className="barcode-scanner-button stop" onClick={stopScanner}><Square size={15} /> Stop scanner</button>

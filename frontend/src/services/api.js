@@ -1,4 +1,5 @@
 import axios from "axios";
+import { supabase } from "./supabase";
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000",
@@ -7,12 +8,74 @@ const api = axios.create({
 });
 
 api.interceptors.request.use(async (config) => {
-  const accessToken = localStorage.getItem("zerowastenet_access_token");
+  let accessToken = localStorage.getItem("zerowastenet_access_token");
+  const refreshToken = localStorage.getItem("zerowastenet_refresh_token");
+  if ((!accessToken || config._retry) && refreshToken && supabase) {
+    try {
+      const { data, error } = await supabase.auth.setSession({
+        access_token: accessToken || "",
+        refresh_token: refreshToken,
+      });
+      if (!error && data?.session?.access_token) {
+        accessToken = data.session.access_token;
+        localStorage.setItem("zerowastenet_access_token", accessToken);
+        if (data.session.refresh_token) {
+          localStorage.setItem("zerowastenet_refresh_token", data.session.refresh_token);
+        }
+      }
+    } catch {
+      // The response interceptor will redirect if the API rejects authentication.
+    }
+  }
   if (accessToken) {
     config.headers.Authorization = `Bearer ${accessToken}`;
   }
   return config;
 });
+
+let refreshPromise = null;
+
+api.interceptors.response.use(
+  (response) => response,
+  async (error) => {
+    const status = error?.response?.status;
+    const config = error?.config;
+    if (status !== 401 || !config || config._authRetry) {
+      return Promise.reject(error);
+    }
+
+    const refreshToken = localStorage.getItem("zerowastenet_refresh_token");
+    if (!refreshToken) {
+      localStorage.removeItem("zerowastenet_access_token");
+      localStorage.removeItem("zerowastenet_profile");
+      window.location.assign("/login");
+      return Promise.reject(error);
+    }
+
+    try {
+      if (!supabase) throw new Error("Supabase refresh configuration is missing");
+      refreshPromise ||= supabase.auth.refreshSession({ refresh_token: refreshToken });
+      const { data, error: refreshError } = await refreshPromise;
+      refreshPromise = null;
+      if (refreshError || !data?.session?.access_token) throw refreshError || new Error("Session refresh failed");
+      localStorage.setItem("zerowastenet_access_token", data.session.access_token);
+      if (data.session.refresh_token) {
+        localStorage.setItem("zerowastenet_refresh_token", data.session.refresh_token);
+      }
+      config._authRetry = true;
+      config.headers = config.headers || {};
+      config.headers.Authorization = `Bearer ${data.session.access_token}`;
+      return api(config);
+    } catch {
+      refreshPromise = null;
+      localStorage.removeItem("zerowastenet_access_token");
+      localStorage.removeItem("zerowastenet_refresh_token");
+      localStorage.removeItem("zerowastenet_profile");
+      window.location.assign("/login");
+      return Promise.reject(error);
+    }
+  },
+);
 
 export const getNearbyStores = (latitude, longitude, radius = 10) =>
   api.get("/stores/nearby", { params: { latitude, longitude, radius_km: radius } });

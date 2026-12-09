@@ -74,5 +74,10 @@ export function parseProductScan(rawValue) {
     shelf_life_days: shelfLife !== "" && Number.isInteger(Number(shelfLife)) && Number(shelfLife) > 0 ? shelfLife : "",
     unit_price: toNonNegativeNumber(source.unit_price ?? source.unit_price_inr ?? source.price),
     base_daily_demand: dailyDemand,
+    batch_code: firstValue(source, "batch_code", "batchCode", "lot_code", "lotCode"),
+    quantity_received: toNonNegativeNumber(source.quantity_received ?? source.quantityReceived),
+    quantity_remaining: toNonNegativeNumber(source.quantity_remaining ?? source.quantityRemaining),
+    manufacturing_date: firstValue(source, "manufacturing_date", "manufacturingDate", "mfg_date"),
+    expiry_date: firstValue(source, "expiry_date", "expiryDate"),
   };
 }

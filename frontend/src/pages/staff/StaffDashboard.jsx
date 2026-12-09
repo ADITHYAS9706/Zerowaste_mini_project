@@ -49,7 +49,7 @@ export default function StaffDashboard() {
   const nearExpiry = data.expiry.filter((row) => row.expiry_status !== "safe").length;
 
   return (
-    <StaffLayout activePage={activePage} onNavigate={setActivePage} profile={profile}>
+    <StaffLayout activePage={activePage} onNavigate={setActivePage} profile={profile} onRefresh={load} refreshing={Object.values(collectionLoading).some(Boolean)}>
       {activePage === "dashboard" && (
         <div className="staff-dashboard-page">
           <section className="staff-hero"><div><span>STORE OPERATIONS</span><h1>Good to see you, {profile?.full_name?.split(" ")[0] || "team member"}</h1><p>Monitor assigned-store stock, record sales and handle expiry alerts.</p></div></section>

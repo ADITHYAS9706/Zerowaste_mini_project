@@ -147,10 +147,12 @@ function SaleReceipt({ sale, onClose }) {
       </div>
       <div className="mm-receipt-rule" />
       <div className="mm-receipt-line mm-receipt-line-heading"><span>Product</span><span>Amount</span></div>
-      <div className="mm-receipt-line">
-        <div><strong>{sale.product_name || sale.product_id}</strong><small>{sale.product_id}{sale.barcode ? ` · ${sale.barcode}` : ""}</small><small>{number(sale.quantity_sold)} × {currency(sale.selling_price)}</small></div>
-        <strong>{currency(sale.total_amount ?? Number(sale.quantity_sold) * Number(sale.selling_price))}</strong>
-      </div>
+      {(sale.items?.length ? sale.items : [sale]).map((item) => (
+        <div className="mm-receipt-line" key={item.product_id || item.sale_id}>
+          <div><strong>{item.product_name || item.product_id}</strong><small>{item.product_id}{item.barcode ? ` · ${item.barcode}` : ""}</small><small>{number(item.quantity_sold)} × {currency(item.selling_price)}</small></div>
+          <strong>{currency(item.total_amount ?? Number(item.quantity_sold) * Number(item.selling_price))}</strong>
+        </div>
+      ))}
       <div className="mm-receipt-rule" />
       <div className="mm-receipt-total"><span>Total</span><strong>{currency(sale.total_amount ?? Number(sale.quantity_sold) * Number(sale.selling_price))}</strong></div>
       <p className="mm-receipt-thanks">Thank you for your purchase.</p>
@@ -163,7 +165,7 @@ function SaleReceipt({ sale, onClose }) {
 }
 
 // ------------------------------ SALES ------------------------------
-export function SalesManagement({ products = [], stores = [], onRefresh = () => {} }) {
+export function SalesManagement({ products = [], batches = [], stores = [], onRefresh = () => {} }) {
   const [sales, setSales] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
@@ -171,7 +173,8 @@ export function SalesManagement({ products = [], stores = [], onRefresh = () => 
   const [search, setSearch] = useState("");
   const [scanFeedback, setScanFeedback] = useState("");
   const [receipt, setReceipt] = useState(null);
-  const [values, setValues] = useState({ store_id: stores[0]?.store_id || "", product_id: products[0]?.product_id || "", quantity_sold: "1", selling_price: "" });
+  const [values, setValues] = useState({ product_id: "", quantity_sold: "1" });
+  const [cart, setCart] = useState([]);
   const notice = useMessage();
 
   async function load() {
@@ -181,12 +184,26 @@ export function SalesManagement({ products = [], stores = [], onRefresh = () => 
     finally { setLoading(false); }
   }
   useEffect(() => { load(); }, []);
-  useEffect(() => {
-    if (!values.store_id && stores[0]) setValues((current) => ({ ...current, store_id: stores[0].store_id }));
-    if (!values.product_id && products[0]) setValues((current) => ({ ...current, product_id: products[0].product_id }));
-  }, [stores, products]);
 
-  const selectedProduct = products.find((product) => String(product.product_id) === String(values.product_id));
+  function availableStock(productId) {
+    const today = new Date().toISOString().slice(0, 10);
+    return batches
+      .filter((row) => String(row.product_id) === String(productId)
+        && Number(row.quantity_remaining) > 0
+        && String(row.expiry_date || "").slice(0, 10) >= today)
+      .reduce((sum, row) => sum + Number(row.quantity_remaining || 0), 0);
+  }
+
+  useEffect(() => {
+    if (!values.product_id && products.length) {
+      const firstInStock = products.find((product) => availableStock(product.product_id) > 0);
+      setValues((current) => ({
+        ...current,
+        product_id: (firstInStock || products[0]).product_id,
+      }));
+    }
+  }, [products, batches, values.product_id]);
+
   const filteredSales = useMemo(() => {
     const query = search.trim().toLowerCase();
     return sales.filter((sale) => !query || [sale.sale_id, sale.product_name, sale.product_id, sale.store_name, sale.store_id].some((value) => String(value ?? "").toLowerCase().includes(query)));
@@ -206,37 +223,78 @@ export function SalesManagement({ products = [], stores = [], onRefresh = () => 
     });
 
     if (!product) {
-      setScanFeedback("No registered product matches this code. Select the product manually or register it first.");
+      setScanFeedback("Product not registered. Please add it in Product Management.");
       return;
     }
 
-    setValues((current) => ({
-      ...current,
-      product_id: product.product_id,
-      selling_price: product.unit_price ?? "",
-    }));
-    setScanFeedback(`${product.product_name} selected.`);
+    const quantity = Math.max(1, Number(values.quantity_sold) || 1);
+    const available = availableStock(product.product_id);
+    const existingQuantity = cart.find((item) => item.product_id === product.product_id)?.quantity_sold || 0;
+    if (existingQuantity + quantity > available) {
+      setScanFeedback(`Not enough unexpired stock for ${product.product_name}. Available: ${available} units.`);
+      return;
+    }
+
+    setValues((current) => ({ ...current, product_id: product.product_id }));
+    setCart((current) => {
+      const existing = current.find((item) => item.product_id === product.product_id);
+      if (existing) {
+        return current.map((item) => item.product_id === product.product_id
+          ? { ...item, quantity_sold: item.quantity_sold + quantity }
+          : item);
+      }
+      return [...current, { product_id: product.product_id, quantity_sold: quantity }];
+    });
+    setScanFeedback(`${product.product_name} added to the bill. Scan the next product.`);
+  }
+
+  function addToCart() {
+    notice.clear();
+    const product = products.find((row) => String(row.product_id) === String(values.product_id));
+    const quantity = Number(values.quantity_sold);
+    if (!product || quantity <= 0) {
+      notice.setError("Select a product and enter a valid quantity.");
+      return;
+    }
+    const available = availableStock(product.product_id);
+    if (quantity > available) {
+      notice.setError(`Not enough unexpired stock. Available: ${available} units.`);
+      return;
+    }
+    setCart((current) => {
+      const existing = current.find((row) => row.product_id === product.product_id);
+      if (existing) {
+        const combined = existing.quantity_sold + quantity;
+        if (combined > available) {
+          notice.setError(`Not enough unexpired stock. Available: ${available} units.`);
+          return current;
+        }
+        return current.map((row) => row.product_id === product.product_id ? { ...row, quantity_sold: combined } : row);
+      }
+      return [...current, { product_id: product.product_id, quantity_sold: quantity }];
+    });
   }
 
   async function submit(event) {
     event.preventDefault(); notice.clear(); setSaving(true);
+    if (!cart.length) {
+      notice.setError("Add at least one product to the sale.");
+      setSaving(false);
+      return;
+    }
     try {
-      const response = await createSale({ ...values, quantity_sold: Number(values.quantity_sold), selling_price: values.selling_price === "" ? null : Number(values.selling_price) });
+      const response = await createSale({
+        items: cart.map((item) => ({ product_id: item.product_id, quantity_sold: Number(item.quantity_sold) })),
+      });
       const saved = response?.data || {};
-      const store = stores.find((item) => String(item.store_id) === String(values.store_id));
+      const store = stores[0];
       setReceipt({
         ...saved,
         sale_date: saved.sale_date || new Date().toISOString(),
-        store_id: values.store_id,
-        store_name: store?.store_name || values.store_id,
-        product_id: selectedProduct?.product_id || values.product_id,
-        product_name: selectedProduct?.product_name || values.product_id,
-        barcode: selectedProduct?.barcode || "",
-        quantity_sold: Number(values.quantity_sold),
-        selling_price: Number(saved.selling_price ?? (values.selling_price === "" ? selectedProduct?.unit_price : values.selling_price) ?? 0),
-        total_amount: Number(saved.total_amount ?? 0),
+        store_name: store?.store_name || "Assigned store",
+        items: saved.items || [],
       });
-      setShowForm(false); setValues((current) => ({ ...current, quantity_sold: "1", selling_price: "" }));
+      setShowForm(false); setCart([]); setValues((current) => ({ ...current, product_id: "", quantity_sold: "1" }));
       await load(); await onRefresh();
       notice.setMessage("Sale recorded. Eligible stock was deducted using FEFO (earliest expiry first).");
     } catch (error) { notice.setError(errorText(error)); }
@@ -256,15 +314,24 @@ export function SalesManagement({ products = [], stores = [], onRefresh = () => 
       <section className="mm-panel mm-form-panel mm-sale-dialog" role="dialog" aria-modal="true" aria-labelledby="mm-sale-form-title">
         <div className="mm-panel-heading"><div><h3 id="mm-sale-form-title">Record a sale</h3><p>Stock is deducted in the backend after the transaction is validated.</p></div><button className="mm-close" onClick={() => !saving && setShowForm(false)} type="button" disabled={saving} aria-label="Close sale form">×</button></div>
         <form className="mm-form-grid" onSubmit={submit}>
-          <BarcodeScanner onScan={handleSaleScan} buttonLabel="Scan product barcode or QR" />
+          <BarcodeScanner onScan={handleSaleScan} buttonLabel="Scan product barcode or QR" continuous />
           {scanFeedback && <div className="mm-form-note wide" role="status">{scanFeedback}</div>}
           {(!products.length || !stores.length) && <div className="mm-sale-form-blocker wide" role="alert">{!products.length ? "No products are available. Refresh the catalogue or register a product first. " : ""}{!stores.length ? "No store is assigned to this manager account." : ""}</div>}
-          <label>Store<select required value={values.store_id} onChange={(event) => setValues((v) => ({ ...v, store_id: event.target.value }))}><option value="">Select store</option>{stores.map((store) => <option key={store.store_id} value={store.store_id}>{store.store_name} ({store.store_id})</option>)}</select></label>
-          <label>Product<select required value={values.product_id} onChange={(event) => { const product = products.find((p) => String(p.product_id) === event.target.value); setValues((v) => ({ ...v, product_id: event.target.value, selling_price: product?.unit_price ?? "" })); }}><option value="">Select product</option>{products.map((product) => <option key={product.product_id} value={product.product_id}>{product.product_name}</option>)}</select></label>
+          <label>Product<select required value={values.product_id} onChange={(event) => setValues((v) => ({ ...v, product_id: event.target.value }))}><option value="">Select product</option>{products.map((product) => <option key={product.product_id} value={product.product_id}>{product.product_name}</option>)}</select></label>
           <label>Quantity sold<input required type="number" min="1" step="1" value={values.quantity_sold} onChange={(event) => setValues((v) => ({ ...v, quantity_sold: event.target.value }))} /></label>
-          <label>Selling price per unit (₹)<input type="number" min="0" step="0.01" value={values.selling_price === "" ? (selectedProduct?.unit_price ?? "") : values.selling_price} onChange={(event) => setValues((v) => ({ ...v, selling_price: event.target.value }))} /></label>
           <div className="mm-form-note">Available unexpired stock is checked by the server. If the quantity is insufficient, the sale is rejected and inventory is unchanged.</div>
-          <div className="mm-form-actions"><button className="mm-button light" type="button" onClick={() => !saving && setShowForm(false)} disabled={saving}>Cancel</button><button className="mm-button primary" type="submit" disabled={saving || !products.length || !stores.length}>{saving ? "Saving…" : "Save sale"}</button></div>
+          <div className="mm-form-actions"><button className="mm-button light" type="button" onClick={addToCart} disabled={saving || !products.length}>Add another product</button></div>
+          <div className="wide mm-sale-cart">
+            <table className="mm-table"><thead><tr><th>Product</th><th>Quantity</th><th>Unit price</th><th>Subtotal</th><th>Action</th></tr></thead><tbody>
+              {cart.map((item) => {
+                const product = products.find((row) => row.product_id === item.product_id);
+                const price = Number(product?.unit_price || 0);
+                return <tr key={item.product_id}><td>{product?.product_name}</td><td><input type="number" min="1" value={item.quantity_sold} onChange={(event) => setCart((current) => current.map((row) => row.product_id === item.product_id ? { ...row, quantity_sold: Math.max(1, Number(event.target.value) || 1) } : row))} /></td><td>{currency(price)}</td><td>{currency(price * item.quantity_sold)}</td><td><button type="button" className="mm-button light small" onClick={() => setCart((current) => current.filter((row) => row.product_id !== item.product_id))}>Remove</button></td></tr>;
+              })}
+            </tbody></table>
+            <strong>Grand total: {currency(cart.reduce((sum, item) => { const product = products.find((row) => row.product_id === item.product_id); return sum + Number(item.quantity_sold) * Number(product?.unit_price || 0); }, 0))}</strong>
+          </div>
+          <div className="mm-form-actions"><button className="mm-button light" type="button" onClick={() => !saving && setShowForm(false)} disabled={saving}>Cancel</button><button className="mm-button primary" type="submit" disabled={saving || !cart.length}>{saving ? "Saving…" : "Save sale"}</button></div>
         </form>
       </section>
     </div>}
@@ -332,7 +399,6 @@ export function ForecastManagement({ stores = [] }) {
   return <div className="mm-page">
     <PageHeading title="AI demand forecast" description="Review the saved 7-day demand predictions generated by the backend forecasting pipeline." icon={BrainCircuit} action={<button className="mm-button light" type="button" onClick={() => load()}><RefreshCw size={15} /> Refresh forecast</button>} />
     <Notice {...notice} onDismiss={notice.clear} />
-    <section className="mm-panel mm-filter-panel"><label className="mm-select-field">Store view<select value={storeId} onChange={(event) => { setStoreId(event.target.value); load(event.target.value); }}><option value="">All stores</option>{stores.map((store) => <option value={store.store_id} key={store.store_id}>{store.store_name}</option>)}</select></label><span className="mm-source-label">Source: {forecast.source || "Backend forecast output"}</span><span className="mm-source-label">Last forecast date: {dateLabel(forecast.generated_through)}</span></section>
     {forecast.is_stale && <div className="mm-inline-warning"><AlertTriangle size={18} /><div><strong>The saved forecast is older than today.</strong><span>Refresh reloads the saved file. To generate current predictions, run your existing backend 7-day forecast pipeline first.</span></div></div>}
     <section className="mm-stat-grid"><StatCard label="Predicted units" value={loading ? "—" : number(total)} note="Sum of rows in the selected view" icon={BrainCircuit} /><StatCard label="Forecast records" value={loading ? "—" : number(rows.length)} note="Store and product prediction rows" icon={ClipboardList} tone="blue" /><StatCard label="Products forecast" value={loading ? "—" : number(productsCount)} note="Distinct products represented" icon={Package} tone="purple" /><StatCard label="Forecast horizon" value={loading ? "—" : number(daily.length)} note="Distinct forecast dates in file" icon={CalendarClock} tone="orange" /></section>
     <section className="mm-panel"><div className="mm-panel-heading"><div><h3>Daily predicted demand</h3><p>Predicted units aggregated across the selected stores and products.</p></div></div>

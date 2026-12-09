@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { AlertCircle, X } from "lucide-react";
 
 import BarcodeScanner from "./components/BarcodeScanner";
@@ -44,7 +44,7 @@ function dateAfterDays(date, days) {
 function BatchModal({ products, stores, onClose, onSave, saving, error }) {
   const [values, setValues] = useState({
     product_id: products[0]?.product_id || "",
-    store_id: stores[0]?.store_id || "",
+    store_id: "",
     batch_code: "",
     quantity_received: "",
     quantity_remaining: "",
@@ -54,6 +54,12 @@ function BatchModal({ products, stores, onClose, onSave, saving, error }) {
   const [scanFeedback, setScanFeedback] = useState("");
   const selectedProduct = products.find((item) => item.product_id === values.product_id);
   const suggestedExpiryDate = dateAfterDays(values.manufacturing_date, selectedProduct?.shelf_life_days);
+
+  useEffect(() => {
+    if (!values.product_id && products.length) {
+      setValues((current) => ({ ...current, product_id: products[0].product_id }));
+    }
+  }, [products, values.product_id]);
 
   function set(name, value) {
     setValues((current) => ({ ...current, [name]: value }));
@@ -75,7 +81,15 @@ function BatchModal({ products, stores, onClose, onSave, saving, error }) {
       return;
     }
 
-    set("product_id", product.product_id);
+    setValues((current) => ({
+      ...current,
+      product_id: product.product_id,
+      batch_code: scanned.batch_code || current.batch_code,
+      quantity_received: scanned.quantity_received || current.quantity_received,
+      quantity_remaining: scanned.quantity_remaining || current.quantity_remaining,
+      manufacturing_date: scanned.manufacturing_date || current.manufacturing_date,
+      expiry_date: scanned.expiry_date || current.expiry_date,
+    }));
     setScanFeedback(`${product.product_name} selected. Enter the batch quantities and required expiry date.`);
   }
 
@@ -105,12 +119,6 @@ function BatchModal({ products, stores, onClose, onSave, saving, error }) {
               <select required value={values.product_id} onChange={(event) => set("product_id", event.target.value)}>
                 <option value="">Select product</option>
                 {products.map((item) => <option key={item.product_id} value={item.product_id}>{item.product_name}</option>)}
-              </select>
-            </label>
-            <label className="form-field">Store
-              <select value={values.store_id} onChange={(event) => set("store_id", event.target.value)}>
-                <option value="">Not assigned</option>
-                {stores.map((item) => <option key={item.store_id} value={item.store_id}>{item.store_name}</option>)}
               </select>
             </label>
             <label className="form-field">Batch code
@@ -152,8 +160,11 @@ export default function App() {
   const [showBatchForm, setShowBatchForm] = useState(false);
   const [savingBatch, setSavingBatch] = useState(false);
   const [batchError, setBatchError] = useState("");
+  const refreshInFlightRef = useRef(false);
 
   async function loadData() {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     if (!hasLoaded) setLoading(true);
     setError("");
 
@@ -185,6 +196,7 @@ export default function App() {
     }
     setHasLoaded(true);
     setLoading(false);
+    refreshInFlightRef.current = false;
   }
 
   useEffect(() => { loadData(); }, []);
@@ -231,7 +243,7 @@ export default function App() {
 
   const totalStock = data.inventory.reduce((sum, item) => sum + Number(item.available_quantity || 0), 0);
   return (
-    <ManagerLayout activePage={activePage} onNavigate={changePage} onRefresh={loadData}>
+    <ManagerLayout activePage={activePage} onNavigate={changePage} onRefresh={loadData} refreshLoading={loading}>
       {error && <div className="alert error" role="alert"><AlertCircle size={18} /><span>{error}</span><button type="button" onClick={loadData}>Retry</button></div>}
       {notice && <div className="alert success" role="status"><span>{notice}</span><button type="button" onClick={() => setNotice("")}>Dismiss</button></div>}
 
@@ -242,7 +254,7 @@ export default function App() {
       {activePage === "products" && <ProductManagement products={data.products} dataLoading={collectionLoading.products} onCreate={async (payload) => { await createProduct(payload); await loadData(); }} onUpdate={async (id, payload) => { await updateProduct(id, payload); await loadData(); }} onDelete={async (id) => { await deleteProduct(id); await loadData(); }} />}
       {activePage === "batches" && <BatchManagement batches={data.batches} products={data.products} stores={data.stores} dataLoading={collectionLoading.batches || collectionLoading.products || collectionLoading.stores} onAddBatch={() => setShowBatchForm(true)} />}
       <Suspense fallback={<div className="app-module-loading" role="status"><span className="loading-spinner" /> Loading this Manager workspace…</div>}>
-        {activePage === "sales" && <SalesManagement products={data.products} stores={data.stores} onRefresh={loadData} />}
+        {activePage === "sales" && <SalesManagement products={data.products} batches={data.batches} stores={data.stores} onRefresh={loadData} />}
         {activePage === "expiry" && <ExpiryManagement />}
         {activePage === "forecast" && <ForecastManagement stores={data.stores} />}
         {activePage === "redistribution" && <RedistributionManagement stores={data.stores} />}

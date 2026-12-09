@@ -321,4 +321,7 @@ def update_transfer_status(
         raise
     except Exception as error:
         print("Update transfer status error:", repr(error))
-        raise HTTPException(status_code=500, detail="Unable to update transfer status")
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to update transfer status. Apply or rerun backend/sql/manager_modules.sql to update the transfer workflow schema.",
+        )
