@@ -36,7 +36,10 @@ database_url = URL.create(
 # Create database engine
 engine = create_engine(
     database_url,
-    pool_pre_ping=True
+    pool_pre_ping=True,
+    pool_timeout=10,
+    hide_parameters=True,
+    connect_args={"connect_timeout": 5},
 )
 
 # Test connection

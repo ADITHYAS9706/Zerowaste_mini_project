@@ -94,7 +94,8 @@ export const discoverStores = () => api.get("/stores/discover");
 export const geocodeStoreAddress = (address) => api.post("/stores/geocode", { address });
 export const reverseGeocodeStoreLocation = (latitude, longitude) =>
   api.get("/stores/geospatial/reverse", { params: { latitude, longitude } });
-export const getStoreRoute = (source, destination) => api.get("/stores/geospatial/route", {
+export const getStoreRoute = (source, destination, config = {}) => api.get("/stores/geospatial/route", {
+  ...config,
   params: {
     source_latitude: source.latitude,
     source_longitude: source.longitude,
@@ -107,11 +108,18 @@ export const getExpiry = () => api.get("/expiry/");
 export const getForecast = (storeId) => api.get("/forecast/", { params: storeId ? { store_id: storeId } : {} });
 export const getRedistributionRecommendations = () => api.get("/redistribution/recommendations");
 export const getTransferRequests = () => api.get("/redistribution/transfers");
-export const getCommunityOffers = () => api.get("/community/offers");
-export const getCommunityRequests = () => api.get("/community/requests");
-export const getCommunityFeed = (params = {}) => api.get("/community/offers", { params });
-export const getCommunityNotifications = () => api.get("/community/notifications");
+export const getCommunityOffers = (config = {}) => api.get("/community/offers", config);
+export const getCommunityRequests = (config = {}) => api.get("/community/requests", config);
+export const getCommunityRequest = (requestId, config = {}) => api.get(`/community/requests/${requestId}`, config);
+export const getCommunityFeed = (params = {}, config = {}) =>
+  api.get("/community/offers", { ...config, params });
+export const getCommunityNotifications = (config = {}) => api.get("/community/notifications", config);
 export const markCommunityNotificationRead = (notificationId) => api.patch(`/community/notifications/${notificationId}/read`);
+export const getCommunityRecommendations = (offerId) => api.get(`/community/offers/${offerId}/recommendations`);
+export const getCommunityMessages = (requestId) => api.get(`/community/requests/${requestId}/messages`);
+export const sendCommunityMessage = (requestId, messageText) =>
+  api.post(`/community/requests/${requestId}/messages`, { message_text: messageText });
+export const getCommunityUnreadMessageCount = () => api.get("/community/messages/unread-count");
 export const updateCommunityOffer = (offerId, data) => api.patch(`/community/offers/${offerId}`, data);
 export const getStaff = () => api.get("/staff/");
 
@@ -129,6 +137,9 @@ export const updateTransferStatus = (transferId, status) => api.patch(`/redistri
 export const publishCommunityOffer = (data) => api.post("/community/offers", data);
 export const requestCommunityOffer = (offerId, data) => api.post(`/community/offers/${offerId}/requests`, data);
 export const decideCommunityRequest = (requestId, status) => api.patch(`/community/requests/${requestId}`, { status });
+export const cancelCommunityRequest = (requestId) => api.post(`/community/requests/${requestId}/cancel`);
+export const confirmCommunityAgreement = (requestId, data) =>
+  api.post(`/community/requests/${requestId}/agreement/confirm`, data);
 export const createStaff = (data) => api.post("/staff/", data);
 export const updateStaffStatus = (userId, isActive) => api.patch(`/staff/${encodeURIComponent(userId)}`, { is_active: isActive });
 

@@ -20,6 +20,17 @@ def get_expiry_records(
                         b.batch_id, b.batch_code, b.store_id, st.store_name,
                         b.product_id, p.product_name, p.unit,
                         b.quantity_received, b.quantity_remaining,
+                        GREATEST(
+                            b.quantity_remaining - COALESCE((
+                                SELECT SUM(o.quantity_available)
+                                FROM public.community_offers o
+                                WHERE o.batch_id = b.batch_id
+                                  AND o.status = 'open'
+                                  AND COALESCE(to_jsonb(o)->>'listing_status', 'available')
+                                      NOT IN ('closed', 'cancelled', 'expired', 'unavailable')
+                            ), 0),
+                            0
+                        ) AS quantity_shareable,
                         b.manufacturing_date, b.expiry_date,
                         (b.expiry_date - CURRENT_DATE) AS days_to_expiry
                     FROM public.inventory_batches b

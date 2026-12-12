@@ -13,7 +13,7 @@ const SalesManagement = lazy(() => import("./pages/manager/ManagerModules").then
 const ExpiryManagement = lazy(() => import("./pages/manager/ManagerModules").then((module) => ({ default: module.ExpiryManagement })));
 const ForecastManagement = lazy(() => import("./pages/manager/ManagerModules").then((module) => ({ default: module.ForecastManagement })));
 const RedistributionManagement = lazy(() => import("./pages/manager/ManagerModules").then((module) => ({ default: module.RedistributionManagement })));
-const CommunityManagement = lazy(() => import("./pages/manager/ManagerModules").then((module) => ({ default: module.CommunityManagement })));
+const CommunityManagement = lazy(() => import("./pages/manager/CommunityManagement"));
 const StaffManagement = lazy(() => import("./pages/manager/ManagerModules").then((module) => ({ default: module.StaffManagement })));
 const SettingsManagement = lazy(() => import("./pages/manager/ManagerModules").then((module) => ({ default: module.SettingsManagement })));
 const BarcodeScanner = lazy(() => import("./components/BarcodeScanner"));
@@ -30,6 +30,10 @@ import {
 import "./App.css";
 
 const emptyData = { products: [], inventory: [], batches: [], stores: [] };
+const managerPages = new Set([
+  "dashboard", "inventory", "products", "batches", "sales", "expiry",
+  "forecast", "redistribution", "community", "staff", "settings",
+]);
 
 function responseRows(result) {
   return Array.isArray(result?.data) ? result.data : [];
@@ -187,7 +191,13 @@ function BatchModal({ products, stores, onClose, onSave, saving, error }) {
 }
 
 export default function App() {
-  const [activePage, setActivePage] = useState("dashboard");
+  const [activePage, setActivePage] = useState(() => {
+    const page = new URLSearchParams(window.location.search).get("page");
+    return managerPages.has(page) ? page : "dashboard";
+  });
+  const [redistributionRequestId, setRedistributionRequestId] = useState(() =>
+    new URLSearchParams(window.location.search).get("request_id") || ""
+  );
   const [data, setData] = useState(emptyData);
   const [loading, setLoading] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
@@ -234,8 +244,26 @@ export default function App() {
 
   useEffect(() => { loadData(); }, []);
 
-  function changePage(page) {
+  useEffect(() => {
+    function restorePage() {
+      const params = new URLSearchParams(window.location.search);
+      const page = params.get("page");
+      setActivePage(managerPages.has(page) ? page : "dashboard");
+      setRedistributionRequestId(params.get("request_id") || "");
+    }
+    window.addEventListener("popstate", restorePage);
+    return () => window.removeEventListener("popstate", restorePage);
+  }, []);
+
+  function changePage(page, options = {}) {
+    const url = new URL(window.location.href);
+    url.searchParams.set("page", page);
+    const requestId = page === "redistribution" ? String(options.requestId || "") : "";
+    if (requestId) url.searchParams.set("request_id", requestId);
+    else url.searchParams.delete("request_id");
+    window.history.pushState({ page, requestId }, "", url);
     setActivePage(page);
+    setRedistributionRequestId(requestId);
     setNotice("");
     setShowBatchForm(false);
     setBatchError("");
@@ -288,10 +316,10 @@ export default function App() {
       {activePage === "batches" && <BatchManagement batches={data.batches} products={data.products} stores={data.stores} dataLoading={collectionLoading.batches || collectionLoading.products || collectionLoading.stores} onAddBatch={() => setShowBatchForm(true)} />}
       <Suspense fallback={<div className="app-module-loading" role="status"><span className="loading-spinner" /> Loading this Manager workspace…</div>}>
         {activePage === "sales" && <SalesManagement products={data.products} stores={data.stores} batches={data.batches} onRefresh={loadData} />}
-        {activePage === "expiry" && <ExpiryManagement />}
+        {activePage === "expiry" && <ExpiryManagement onNavigate={changePage} />}
         {activePage === "forecast" && <ForecastManagement stores={data.stores} />}
-        {activePage === "redistribution" && <RedistributionManagement stores={data.stores} />}
-        {activePage === "community" && <CommunityManagement products={data.products} stores={data.stores} batches={data.batches} onNavigate={changePage} />}
+        {activePage === "redistribution" && <RedistributionManagement stores={data.stores} requestId={redistributionRequestId} onNavigate={changePage} />}
+        {activePage === "community" && <CommunityManagement stores={data.stores} onNavigate={changePage} />}
         {activePage === "staff" && <StaffManagement stores={data.stores} />}
         {activePage === "settings" && <SettingsManagement stores={data.stores} storesLoading={collectionLoading.stores} onRefresh={loadData} />}
       </Suspense>
