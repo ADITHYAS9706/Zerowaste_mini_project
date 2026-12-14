@@ -426,6 +426,18 @@ def update_transfer_status(
             if decision.status == "in_transit":
                 if transfer["status"] not in ("accepted", "preparing"):
                     raise HTTPException(status_code=409, detail="The transfer must be accepted before dispatch")
+                if transfer["request_id"]:
+                    agreement = connection.execute(text("""
+                        SELECT agreement_status
+                        FROM public.community_requests
+                        WHERE request_id = :request_id
+                        FOR SHARE
+                    """), {"request_id": transfer["request_id"]}).mappings().first()
+                    if not agreement or agreement["agreement_status"] != "confirmed":
+                        raise HTTPException(
+                            status_code=409,
+                            detail="Both stores must confirm the transfer terms before dispatch",
+                        )
                 transfer_detail = connection.execute(text("""
                     SELECT dispatched_at, batch_id
                     FROM public.redistribution_transfers

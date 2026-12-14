@@ -63,6 +63,7 @@ import { logout } from "../../services/auth";
 import StoreMap from "../../components/StoreMap";
 import BarcodeScanner from "../../components/BarcodeScanner";
 import { parseProductScan } from "../../productScan";
+import RedistributionManagementView from "./RedistributionManagement";
 import "./ManagerModules.css";
 
 const currency = (value) => `₹${(Number(value) || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
@@ -832,7 +833,11 @@ export function ForecastManagement({ stores = [] }) {
 }
 
 // ------------------------------ REDISTRIBUTION ------------------------------
-export function RedistributionManagement({ stores = [], requestId = "", onNavigate = () => {} }) {
+export function RedistributionManagement(props) {
+  return <RedistributionManagementView {...props} />;
+}
+
+export function LegacyRedistributionManagement({ stores = [], requestId = "", onNavigate = () => {} }) {
   const [transfers, setTransfers] = useState([]);
   const [communityRequests, setCommunityRequests] = useState([]);
   const [loading, setLoading] = useState(true);
