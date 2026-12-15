@@ -12,13 +12,14 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from app.database import engine
 from app.auth import get_authenticated_profile
+from app.geospatial import route_coordinates
 
 router = APIRouter(prefix="/community", tags=["Store Community"])
 logger = logging.getLogger(__name__)
 COMMUNITY_MIGRATION_DETAIL = (
-    "Apply backend/sql/manager_modules.sql, then backend/sql/store_community_phase.sql, "
-    "backend/sql/redistribution_agreement_terms.sql, and "
-    "backend/sql/store_sharing_center_lifecycle.sql in the Supabase project configured for this backend."
+    "Apply backend/sql/manager_modules.sql, backend/sql/store_community_phase.sql, "
+    "backend/sql/redistribution_agreement_terms.sql, backend/sql/store_sharing_center_lifecycle.sql, "
+    "and backend/sql/redistribution_recipient_selection.sql in the Supabase project configured for this backend."
 )
 
 DEFAULT_MATCH_WEIGHTS = {
@@ -112,8 +113,17 @@ class OfferCreate(BaseModel):
 
 class RequestCreate(BaseModel):
     quantity_requested: int = Field(gt=0)
+    max_unit_price: float | None = Field(default=None, ge=0)
     message: str | None = Field(default=None, max_length=1000)
     preferred_fulfillment: Literal["pickup", "delivery", "either"] | None = None
+
+
+class RecipientSelectionResponse(BaseModel):
+    accepted: bool
+
+
+class SelectRecipientRequest(BaseModel):
+    request_id: int = Field(gt=0)
 
 
 class MessageCreate(BaseModel):
@@ -215,7 +225,7 @@ def get_offers(
             rows = connection.execute(text(f"""
                 WITH offer_rows AS (
                 SELECT o.offer_id, o.store_id, st.store_name,
-                       ''::TEXT AS city,
+                       COALESCE(to_jsonb(st)->>'city', '') AS city,
                        st.address AS location_search,
                        o.product_id, p.product_name, p.category,
                        COALESCE(o.unit, p.unit) AS unit,
@@ -377,7 +387,7 @@ def get_requests(profile=Depends(get_authenticated_profile)):
                                 THEN requester.latitude END AS requesting_store_latitude,
                            CASE WHEN r.status IN ('accepted', 'completed')
                                 THEN requester.longitude END AS requesting_store_longitude,
-                       r.quantity_requested, r.message, r.status, r.created_at,
+                       r.quantity_requested, r.max_unit_price, r.message, r.status, r.created_at,
                            r.preferred_fulfillment,
                            r.agreed_quantity, r.agreed_unit_price,
                            r.agreed_fulfillment, r.agreed_dispatch_date,
@@ -468,7 +478,7 @@ def get_offer_recommendations(
                 raise HTTPException(status_code=409, detail="Expired offers cannot receive matching recommendations")
             requests = connection.execute(text("""
                 SELECT r.request_id, r.requesting_store_id,
-                       r.quantity_requested, r.message, r.preferred_fulfillment,
+                       r.quantity_requested, r.max_unit_price, r.message, r.preferred_fulfillment,
                        r.created_at, store.store_name,
                        COALESCE(to_jsonb(store)->>'city', '') AS city,
                        store.latitude, store.longitude
@@ -476,6 +486,7 @@ def get_offer_recommendations(
                 LEFT JOIN public.stores store ON store.store_id = r.requesting_store_id
                 WHERE r.offer_id = :offer_id AND r.status = 'pending'
                 ORDER BY r.created_at DESC
+                LIMIT 50
             """), {"offer_id": offer_id}).mappings().all()
             accepted_quantity = connection.execute(text("""
                 SELECT COALESCE(SUM(COALESCE(agreed_quantity, quantity_requested)), 0)
@@ -485,7 +496,13 @@ def get_offer_recommendations(
                   AND agreement_status <> 'confirmed'
             """), {"offer_id": offer_id}).scalar_one()
 
-        weights = _match_weights()
+        weights = {
+            "distance": 0.35,
+            "quantity": 0.25,
+            "price": 0.20,
+            "urgency": 0.10,
+            "fulfillment": 0.10,
+        }
         available_quantity = max(
             0,
             int(offer["quantity_available"])
@@ -493,32 +510,36 @@ def get_offer_recommendations(
             - int(accepted_quantity or 0),
         )
         days_to_expiry = (offer["expiry_date"] - date.today()).days
-        radius_km = float(offer["sharing_radius_km"])
+        radius_km = float(offer["sharing_radius_km"] or 25)
         scored_requests = []
         for request in requests:
             factors = {}
             reasons = []
-            distance = None
-            eligible = True
+            route_distance = None
+            route_minutes = None
+            route_available = False
             if (offer["source_latitude"] is not None
                     and offer["source_longitude"] is not None
                     and request["latitude"] is not None
                     and request["longitude"] is not None):
-                distance = _distance_km(
-                    float(offer["source_latitude"]),
-                    float(offer["source_longitude"]),
-                    float(request["latitude"]),
-                    float(request["longitude"]),
-                )
-                factors["distance"] = max(0.0, 100 * (1 - distance / radius_km))
-                if distance > radius_km:
-                    eligible = False
-                    reasons.append("Outside the publishing store's sharing radius")
-                else:
-                    reasons.append(f"Within sharing radius at {distance:.1f} km")
+                try:
+                    route = route_coordinates(
+                        float(offer["source_latitude"]),
+                        float(offer["source_longitude"]),
+                        float(request["latitude"]),
+                        float(request["longitude"]),
+                    )
+                    route_distance = float(route["distance_km"])
+                    route_minutes = float(route["duration_minutes"])
+                    route_available = True
+                    factors["distance"] = max(0.0, 100 * (1 - route_distance / max(radius_km * 1.5, 1)))
+                    reasons.append(f"Road route: {route_distance:.1f} km, about {route_minutes:.0f} minutes")
+                    if route_distance > radius_km:
+                        reasons.append("Road route is beyond the preferred sharing radius; review before selection")
+                except HTTPException:
+                    reasons.append("Road route could not be verified; distance was not scored")
             else:
-                eligible = False
-                reasons.append("Distance and route feasibility are unknown because store coordinates are missing")
+                reasons.append("Road route unavailable because one or both stores have no saved coordinates")
 
             requested_quantity = int(request["quantity_requested"])
             quantity_score = (
@@ -527,71 +548,72 @@ def get_offer_recommendations(
                 if available_quantity > 0 else 0
             )
             factors["quantity"] = quantity_score
-            if requested_quantity > available_quantity:
-                eligible = False
-                reasons.append(f"Requested quantity exceeds the {available_quantity} units still available")
+            eligible = requested_quantity <= available_quantity and available_quantity > 0
+            if not eligible:
+                reasons.append(f"Requested quantity exceeds the {available_quantity} units currently available")
             else:
-                reasons.append("Requested quantity fits the available offer")
+                reasons.append("Requested quantity fits the available stock")
 
+            maximum_price = request["max_unit_price"]
             if offer["transfer_type"] == "free":
                 factors["price"] = 100
-                reasons.append("Free offer matches without a price negotiation")
+                reasons.append("Free offer: no product cost")
+            elif maximum_price is not None:
+                listed_price = float(offer["unit_price"] or 0)
+                budget = float(maximum_price)
+                factors["price"] = 100 if listed_price <= budget else 0
+                if listed_price <= budget:
+                    reasons.append(f"Listed price ₹{listed_price:.2f} is within the store's ₹{budget:.2f} unit budget")
+                else:
+                    eligible = False
+                    reasons.append(f"Listed price ₹{listed_price:.2f} exceeds the store's ₹{budget:.2f} unit budget")
             else:
-                reasons.append("Price acceptance is unknown because no price limit was provided")
+                reasons.append("No price ceiling was provided; cost was not scored")
 
-            if days_to_expiry < 0:
-                eligible = False
-                urgency_score = 0
-                reasons.append("Offer has expired")
-            else:
-                urgency_score = max(0.0, 100 * (7 - days_to_expiry) / 7)
-                reasons.append(f"Product expires in {days_to_expiry} days")
+            urgency_score = max(0.0, min(100.0, 100 * (7 - days_to_expiry) / 7)) if days_to_expiry >= 0 else 0
             factors["urgency"] = urgency_score
+            reasons.append(f"Offer expires in {days_to_expiry} days")
 
             preferred = request["preferred_fulfillment"]
             if preferred:
                 offer_option = offer["fulfillment_option"]
-                factors["fulfillment"] = (
-                    100 if preferred == "either" or offer_option == "either" or preferred == offer_option else 0
-                )
-                reasons.append(
-                    "Collection preference matches the offer"
-                    if factors["fulfillment"] == 100
-                    else "Collection preference does not match the offer"
-                )
+                fulfillment_score = 100 if preferred == "either" or offer_option == "either" or preferred == offer_option else 0
+                factors["fulfillment"] = fulfillment_score
+                reasons.append("Pickup/delivery preference matches" if fulfillment_score else "Pickup/delivery preference does not match")
+                if not fulfillment_score:
+                    eligible = False
 
             active_weight = sum(weights[key] for key in factors)
-            match_score = (
-                sum(factors[key] * weights[key] for key in factors) / active_weight
-                if active_weight else 0
-            )
+            match_score = sum(factors[key] * weights[key] for key in factors) / active_weight if active_weight else 0
             scored_requests.append({
                 **dict(request),
-                "distance_km": round(distance, 2) if distance is not None else None,
+                "route_distance_km": round(route_distance, 2) if route_distance is not None else None,
+                "route_duration_minutes": round(route_minutes, 1) if route_minutes is not None else None,
+                "route_available": route_available,
+                "distance_km": round(route_distance, 2) if route_distance is not None else None,
                 "match_score": round(match_score, 1),
-                "factor_scores": {
-                    key: round(value, 1) for key, value in factors.items()
-                },
+                "factor_scores": {key: round(value, 1) for key, value in factors.items()},
                 "eligible": eligible,
                 "reasons": reasons,
             })
 
-        scored_requests.sort(
-            key=lambda row: (
-                not row["eligible"],
-                -row["match_score"],
-                row["distance_km"] if row["distance_km"] is not None else float("inf"),
-                row["created_at"],
-            )
-        )
+        scored_requests.sort(key=lambda row: (
+            not row["eligible"],
+            -row["match_score"],
+            row["route_distance_km"] if row["route_distance_km"] is not None else float("inf"),
+            row["created_at"],
+        ))
         for rank, row in enumerate(scored_requests, start=1):
             row["rank"] = rank
+        eligible_recommendations = [row for row in scored_requests if row["eligible"]]
         return {
             "offer_id": offer_id,
             "remaining_quantity": available_quantity,
+            "recommendation_method": "weighted rules-based match using available road-route, quantity, listed-price budget, expiry and pickup preference data",
             "weights": weights,
-            "scoring_note": "Straight-line distance is a geographic estimate, not a road route. Unknown price acceptance and reliability are excluded from scoring.",
-            "recommendations": scored_requests,
+            "scoring_note": "Road distance and travel time come from OSRM when both stores have saved coordinates. Missing route or price-budget data is not invented; unavailable factors are excluded from the score.",
+            "recommendations": eligible_recommendations[:5],
+            "all_requests": scored_requests,
         }
     except HTTPException:
         raise
@@ -615,7 +637,7 @@ def get_request(request_id: int, profile=Depends(get_authenticated_profile)):
                             THEN requester.latitude END AS requesting_store_latitude,
                        CASE WHEN r.status IN ('accepted', 'completed')
                             THEN requester.longitude END AS requesting_store_longitude,
-                       r.quantity_requested, r.message, r.status, r.created_at,
+                       r.quantity_requested, r.max_unit_price, r.message, r.status, r.created_at,
                        r.preferred_fulfillment, r.agreed_quantity, r.agreed_unit_price,
                        r.agreed_fulfillment, r.agreed_dispatch_date, r.agreed_dispatch_time,
                        r.agreement_instructions,
@@ -962,8 +984,6 @@ def create_offer(
                 raise HTTPException(status_code=404, detail="Batch was not found")
             if str(batch["store_id"]) != store_id or str(batch["product_id"]) != offer.product_id:
                 raise HTTPException(status_code=400, detail="The selected batch does not belong to this store and product")
-            if batch["latitude"] is None or batch["longitude"] is None:
-                raise HTTPException(status_code=409, detail="Add your store location before publishing a radius-based offer")
             if offer.transfer_type == "free" and offer.unit_price != 0:
                 raise HTTPException(status_code=400, detail="Free offers must have a unit price of zero")
             duplicate = connection.execute(text("""
@@ -1066,17 +1086,6 @@ def create_request(
                 raise HTTPException(status_code=409, detail="This offer is fully reserved")
             if str(offer["store_id"]) == requesting_store_id:
                 raise HTTPException(status_code=400, detail="A store cannot request its own offer")
-            if (offer["source_latitude"] is None or offer["source_longitude"] is None
-                    or offer["requester_latitude"] is None or offer["requester_longitude"] is None):
-                raise HTTPException(status_code=409, detail="A registered location is required to verify this offer's sharing radius")
-            request_distance = _distance_km(
-                float(offer["source_latitude"]),
-                float(offer["source_longitude"]),
-                float(offer["requester_latitude"]),
-                float(offer["requester_longitude"]),
-            )
-            if request_distance > float(offer["sharing_radius_km"]):
-                raise HTTPException(status_code=409, detail="This offer is outside the publishing store's sharing radius")
             if (
                 request.preferred_fulfillment not in (None, "either", offer["fulfillment_option"])
                 and offer["fulfillment_option"] != "either"
@@ -1088,7 +1097,7 @@ def create_request(
                 SELECT request_id FROM public.community_requests
                 WHERE offer_id = :offer_id
                   AND requesting_store_id = :requesting_store_id
-                  AND status IN ('pending', 'accepted')
+                  AND status IN ('pending', 'under_review', 'accepted')
                 LIMIT 1
             """), {
                 "offer_id": offer_id,
@@ -1098,15 +1107,16 @@ def create_request(
                 raise HTTPException(status_code=409, detail="You already have an active interest request for this listing")
             result = connection.execute(text("""
                 INSERT INTO public.community_requests
-                    (offer_id, requesting_store_id, quantity_requested, message,
+                    (offer_id, requesting_store_id, quantity_requested, max_unit_price, message,
                      preferred_fulfillment, status, created_at)
-                VALUES (:offer_id, :requesting_store_id, :quantity_requested, :message,
+                VALUES (:offer_id, :requesting_store_id, :quantity_requested, :max_unit_price, :message,
                         :preferred_fulfillment, 'pending', NOW())
                 RETURNING request_id
             """), {
                 "offer_id": offer_id,
                 "requesting_store_id": requesting_store_id,
                 "quantity_requested": request.quantity_requested,
+                "max_unit_price": request.max_unit_price,
                 "message": request.message,
                 "preferred_fulfillment": request.preferred_fulfillment,
             }).mappings().first()
@@ -1128,6 +1138,191 @@ def create_request(
     except Exception as error:
         print("Create community request error:", repr(error))
         raise HTTPException(status_code=500, detail=f"Unable to submit request. {COMMUNITY_MIGRATION_DETAIL}")
+
+
+@router.post("/offers/{offer_id}/select-recipient")
+def select_offer_recipient(
+    offer_id: int,
+    payload: SelectRecipientRequest,
+    profile=Depends(get_authenticated_profile),
+):
+    """The publishing store nominates one interested store for confirmation."""
+    request_id = payload.request_id
+
+    store_id = str(profile["store_id"])
+    try:
+        with engine.begin() as connection:
+            offer = connection.execute(text("""
+                SELECT offer_id, store_id, status, listing_status, expiry_date
+                FROM public.community_offers
+                WHERE offer_id = :offer_id
+                FOR UPDATE
+            """), {"offer_id": offer_id}).mappings().first()
+            if not offer:
+                raise HTTPException(status_code=404, detail="Offer was not found")
+            if str(offer["store_id"]) != store_id:
+                raise HTTPException(status_code=403, detail="Only the publishing store can choose a recipient")
+            if offer["status"] != "open" or offer["listing_status"] in ("closed", "cancelled", "expired", "completed") or offer["expiry_date"] < date.today():
+                raise HTTPException(status_code=409, detail="This offer is no longer accepting requests")
+            request_row = connection.execute(text("""
+                SELECT request_id, requesting_store_id, quantity_requested, status
+                FROM public.community_requests
+                WHERE request_id = :request_id AND offer_id = :offer_id
+                FOR UPDATE
+            """), {"request_id": request_id, "offer_id": offer_id}).mappings().first()
+            if not request_row:
+                raise HTTPException(status_code=404, detail="The selected request does not belong to this offer")
+            if request_row["status"] != "pending":
+                raise HTTPException(status_code=409, detail="This request is no longer waiting for selection")
+            already_selected = connection.execute(text("""
+                SELECT request_id FROM public.community_requests
+                WHERE offer_id = :offer_id AND status = 'under_review'
+                LIMIT 1 FOR UPDATE
+            """), {"offer_id": offer_id}).first()
+            if already_selected:
+                raise HTTPException(status_code=409, detail="Another store is already waiting to confirm this offer")
+            remaining = connection.execute(text("""
+                SELECT GREATEST(quantity_available - COALESCE(reserved_quantity, 0), 0)
+                FROM public.community_offers WHERE offer_id = :offer_id
+            """), {"offer_id": offer_id}).scalar_one()
+            if int(request_row["quantity_requested"]) > int(remaining or 0):
+                raise HTTPException(status_code=409, detail="The requested quantity is no longer available")
+            connection.execute(text("""
+                UPDATE public.community_requests SET status = 'under_review'
+                WHERE request_id = :request_id
+            """), {"request_id": request_id})
+            connection.execute(text("""
+                INSERT INTO public.community_notifications
+                    (recipient_store_id, interest_id, title, body, is_read, created_at)
+                VALUES (:recipient, :request_id, :title, :body, FALSE, NOW())
+            """), {
+                "recipient": str(request_row["requesting_store_id"]),
+                "request_id": request_id,
+                "title": "Your store was selected",
+                "body": "The offering store selected your request. Review and confirm the stock pickup in Store Community.",
+            })
+        return {"message": "Recipient selected. Waiting for their confirmation.", "request_id": request_id, "status": "under_review"}
+    except HTTPException:
+        raise
+    except Exception as error:
+        logger.exception("Offer recipient selection failed")
+        raise HTTPException(status_code=500, detail="Unable to select this recipient") from error
+
+
+@router.post("/requests/{request_id}/selection-response")
+def respond_to_recipient_selection(
+    request_id: int,
+    response: RecipientSelectionResponse,
+    profile=Depends(get_authenticated_profile),
+):
+    """The selected receiving store confirms or declines the pickup invitation."""
+    store_id = str(profile["store_id"])
+    try:
+        with engine.begin() as connection:
+            request_row = connection.execute(text("""
+                SELECT r.request_id, r.offer_id, r.requesting_store_id,
+                       r.quantity_requested, r.status, o.store_id AS offering_store_id,
+                       o.product_id, o.batch_id, o.quantity_available,
+                       o.unit_price, o.transfer_type, o.fulfillment_option,
+                       o.expiry_date, o.status AS offer_status, o.listing_status,
+                       COALESCE(o.reserved_quantity, 0) AS reserved_quantity,
+                       p.product_name
+                FROM public.community_requests r
+                JOIN public.community_offers o ON o.offer_id = r.offer_id
+                LEFT JOIN public.products p ON p.product_id = o.product_id
+                WHERE r.request_id = :request_id
+                FOR UPDATE OF r, o
+            """), {"request_id": request_id}).mappings().first()
+            if not request_row:
+                raise HTTPException(status_code=404, detail="Selected request was not found")
+            if str(request_row["requesting_store_id"]) != store_id:
+                raise HTTPException(status_code=403, detail="Only the selected receiving store can respond")
+            if request_row["status"] != "under_review":
+                raise HTTPException(status_code=409, detail="This selection is no longer waiting for your response")
+
+            if not response.accepted:
+                connection.execute(text("""
+                    UPDATE public.community_requests SET status = 'rejected'
+                    WHERE request_id = :request_id
+                """), {"request_id": request_id})
+                connection.execute(text("""
+                    INSERT INTO public.community_notifications
+                        (recipient_store_id, interest_id, title, body, is_read, created_at)
+                    VALUES (:recipient, :request_id, 'Selected store declined',
+                            'The selected store declined the pickup invitation. You can select another interested store.', FALSE, NOW())
+                """), {"recipient": str(request_row["offering_store_id"]), "request_id": request_id})
+                return {"message": "Selection declined. The offering store can choose another request.", "status": "rejected"}
+
+            quantity = int(request_row["quantity_requested"])
+            remaining = int(request_row["quantity_available"]) - int(request_row["reserved_quantity"] or 0)
+            if (request_row["offer_status"] != "open"
+                    or request_row["listing_status"] not in ("available", "partially_reserved")
+                    or request_row["expiry_date"] < date.today()
+                    or quantity <= 0 or quantity > remaining):
+                raise HTTPException(status_code=409, detail="The offered stock is no longer available in the requested quantity")
+            existing_transfer = connection.execute(text("""
+                SELECT transfer_id FROM public.redistribution_transfers
+                WHERE request_id = :request_id
+                LIMIT 1
+            """), {"request_id": request_id}).first()
+            if existing_transfer:
+                raise HTTPException(status_code=409, detail="A transfer already exists for this request")
+
+            connection.execute(text("""
+                UPDATE public.community_requests
+                SET status = 'accepted',
+                    agreed_quantity = :quantity,
+                    agreed_unit_price = :unit_price,
+                    agreed_fulfillment = 'pickup',
+                    agreement_status = 'confirmed',
+                    source_confirmed = TRUE,
+                    destination_confirmed = TRUE,
+                    source_confirmed_at = NOW(),
+                    destination_confirmed_at = NOW()
+                WHERE request_id = :request_id
+            """), {
+                "request_id": request_id,
+                "quantity": quantity,
+                "unit_price": 0 if request_row["transfer_type"] == "free" else float(request_row["unit_price"] or 0),
+            })
+            connection.execute(text("""
+                INSERT INTO public.redistribution_transfers
+                    (product_id, from_store, to_store, transfer_quantity, status, notes,
+                     offer_id, request_id, batch_id, agreed_unit_price, agreed_fulfillment, created_at)
+                VALUES (:product_id, :from_store, :to_store, :quantity, 'accepted',
+                        'Store pickup confirmed by both stores.', :offer_id, :request_id,
+                        :batch_id, :unit_price, 'pickup', NOW())
+            """), {
+                "product_id": str(request_row["product_id"]),
+                "from_store": str(request_row["offering_store_id"]),
+                "to_store": str(request_row["requesting_store_id"]),
+                "quantity": quantity,
+                "offer_id": request_row["offer_id"],
+                "request_id": request_id,
+                "batch_id": str(request_row["batch_id"]),
+                "unit_price": 0 if request_row["transfer_type"] == "free" else float(request_row["unit_price"] or 0),
+            })
+            connection.execute(text("""
+                UPDATE public.community_offers
+                SET reserved_quantity = COALESCE(reserved_quantity, 0) + :quantity,
+                    listing_status = CASE
+                        WHEN COALESCE(reserved_quantity, 0) + :quantity >= quantity_available THEN 'fully_reserved'
+                        ELSE 'partially_reserved'
+                    END
+                WHERE offer_id = :offer_id
+            """), {"quantity": quantity, "offer_id": request_row["offer_id"]})
+            connection.execute(text("""
+                INSERT INTO public.community_notifications
+                    (recipient_store_id, interest_id, title, body, is_read, created_at)
+                VALUES (:recipient, :request_id, 'Pickup confirmed',
+                        'The selected store confirmed the pickup. Registered contact details are now available to both stores.', FALSE, NOW())
+            """), {"recipient": str(request_row["offering_store_id"]), "request_id": request_id})
+        return {"message": "Pickup confirmed. Contact details are now available.", "request_id": request_id, "status": "accepted"}
+    except HTTPException:
+        raise
+    except Exception as error:
+        logger.exception("Recipient selection response failed")
+        raise HTTPException(status_code=500, detail="Unable to update the selection response") from error
 
 
 @router.patch("/requests/{request_id}")

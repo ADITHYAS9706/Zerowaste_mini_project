@@ -1,19 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Bell, MessageSquare, RefreshCw, Search, Store } from "lucide-react";
+import { Bell, MessageSquare, RefreshCw, Search, Store, Sparkles } from "lucide-react";
 import {
   cancelCommunityRequest,
   confirmCommunityAgreement,
-  decideCommunityRequest,
   getCommunityFeed,
   getCommunityMessages,
   getCommunityNotifications,
+  getCommunityRecommendations,
+  selectCommunityRecipient,
   getCommunityRequest,
   getCommunityRequests,
   markCommunityNotificationRead,
   requestCommunityOffer,
   sendCommunityMessage,
   updateCommunityOffer,
-  updateTransferStatus,
   getStoreRoute,
 } from "../../services/api";
 import StoreMap from "../../components/StoreMap";
@@ -35,6 +35,7 @@ const statusLabel = (request) => {
   if (["received", "completed"].includes(request.transfer_status) || request.status === "completed") return "Received";
   if (request.transfer_status === "in_transit") return "Dispatched";
   if (request.agreement_status === "proposed") return "Waiting for confirmation";
+  if (request.status === "under_review") return "Invitation sent";
   if (request.status === "accepted") return "Accepted";
   if (request.status === "rejected") return "Declined";
   return "Pending";
@@ -54,8 +55,7 @@ const listingStatusLabel = (status) => ({
 }[status] || "Available");
 const selectedOfferCanBeRequested = (offer, currentStoreId) =>
   String(offer.store_id) !== String(currentStoreId)
-  && offer.distance_km != null
-  && Number(offer.distance_km) <= Number(offer.sharing_radius_km);
+  && Number(offer.quantity_unreserved ?? offer.quantity_available ?? 0) > 0;
 
 function StatusBadge({ children, tone = "" }) {
   return <span className={`mm-status ${tone || String(children).toLowerCase().replace(/\s+/g, "-")}`}>{children}</span>;
@@ -112,33 +112,25 @@ function OfferCard({
       </> : ownListing ? <StatusBadge>Your listing</StatusBadge>
         : activeRequest ? <StatusBadge>{statusLabel(activeRequest)}</StatusBadge>
           : <button type="button" className="mm-button primary" disabled={!canRequest || quantity <= 0} onClick={() => onRequest(offer)}>
-            {quantity <= 0 ? "Transfer in progress" : canRequest ? "Request stock" : "Outside sharing area"}
+            {quantity <= 0 ? "Unavailable" : canRequest ? "Request stock" : "Unavailable"}
           </button>}
     </div>
   </article>;
 }
 
-function TransferProgress({ request, currentStoreId, onTransfer, saving }) {
-  const steps = ["Request accepted", "Both stores confirmed", "Stock dispatched", "Stock received"];
+function TransferProgress({ request, onManage }) {
+  const steps = ["Pickup confirmed", "Ready for handover", "Handed over", "Receipt scanned"];
   const progress = ["received", "completed"].includes(request.transfer_status) ? 3
     : request.transfer_status === "in_transit" ? 2
       : request.agreement_status === "confirmed" ? 1
         : request.status === "accepted" || request.status === "completed" ? 0 : -1;
-  const isSource = String(currentStoreId) === String(request.offering_store_id);
-  let action = null;
-  if (request.transfer_id && isSource && ["accepted", "preparing"].includes(request.transfer_status)) {
-    action = <div className="mm-transfer-buttons">
-      <button type="button" className="mm-button primary" disabled={saving} onClick={() => onTransfer(request, "in_transit")}>Mark as dispatched</button>
-      <button type="button" className="mm-button light" disabled={saving} onClick={() => onTransfer(request, "cancelled")}>Cancel transfer</button>
-    </div>;
-  } else if (request.transfer_id && !isSource && request.transfer_status === "in_transit") {
-    action = <button type="button" className="mm-button primary" disabled={saving} onClick={() => onTransfer(request, "received")}>Confirm received</button>;
-  }
   return <div className="mm-transfer-progress">
-    <ol aria-label="Transfer progress">{steps.map((step, index) => <li className={index <= progress ? "complete" : ""} key={step}>
+    <ol aria-label="Pickup progress">{steps.map((step, index) => <li className={index <= progress ? "complete" : ""} key={step}>
       <span>{index < progress ? "✓" : index + 1}</span>{step}
     </li>)}</ol>
-    {action && <div className="mm-transfer-next"><strong>Next step for your store</strong>{action}</div>}
+    {request.transfer_id && <div className="mm-transfer-next"><strong>{progress === 3 ? "Pickup completed" : "Continue pickup management"}</strong>
+      <button type="button" className="mm-button light small" onClick={() => onManage(request)}>Open in Redistribution</button>
+    </div>}
   </div>;
 }
 
@@ -219,6 +211,9 @@ export default function CommunityManagement({ stores = [], onNavigate = () => {}
   const [requestOffer, setRequestOffer] = useState(null);
   const [requestQuantity, setRequestQuantity] = useState("1");
   const [requestMessage, setRequestMessage] = useState("");
+  const [requestMaxUnitPrice, setRequestMaxUnitPrice] = useState("");
+  const [recommendationsByOffer, setRecommendationsByOffer] = useState({});
+  const [recommendationLoading, setRecommendationLoading] = useState("");
   const [agreementRequest, setAgreementRequest] = useState(null);
   const [agreementValues, setAgreementValues] = useState({
     quantity: "1",
@@ -392,6 +387,7 @@ export default function CommunityManagement({ stores = [], onNavigate = () => {}
   const visibleSubmittedRequests = submittedRequests.filter((request) => {
     if (requestStatusFilter === "all") return true;
     if (requestStatusFilter === "declined") return request.status === "rejected";
+    if (requestStatusFilter === "invitation") return request.status === "under_review";
     if (requestStatusFilter === "waiting") return request.agreement_status === "proposed";
     if (requestStatusFilter === "dispatched") return request.transfer_status === "in_transit";
     if (requestStatusFilter === "received") return request.status === "completed" || ["received", "completed"].includes(request.transfer_status);
@@ -400,7 +396,7 @@ export default function CommunityManagement({ stores = [], onNavigate = () => {}
     return request.status === requestStatusFilter;
   });
   const activeOfferRequests = useMemo(() => new Map(
-    requests.filter((request) => ["pending", "accepted"].includes(request.status))
+    requests.filter((request) => ["pending", "under_review", "accepted"].includes(request.status))
       .map((request) => [`${request.offer_id}:${request.requesting_store_id}`, request])
   ), [requests]);
 
@@ -495,11 +491,14 @@ export default function CommunityManagement({ stores = [], onNavigate = () => {}
     try {
       await requestCommunityOffer(requestOffer.offer_id, {
         quantity_requested: Number(requestQuantity),
+        max_unit_price: requestMaxUnitPrice.trim() ? Number(requestMaxUnitPrice) : null,
+        preferred_fulfillment: "pickup",
         message: requestMessage.trim() || null,
       });
       setRequestOffer(null);
       setRequestQuantity("1");
       setRequestMessage("");
+      setRequestMaxUnitPrice("");
       if (await load()) setNotice({ message: "Request sent to the store.", error: "" });
     } catch (error) {
       setNotice({ message: "", error: error.response?.data?.detail || error.message || "Unable to send request." });
@@ -508,46 +507,6 @@ export default function CommunityManagement({ stores = [], onNavigate = () => {}
     }
   }
 
-  async function decideRequest(request, status) {
-    if (status === "accepted") {
-      setSaving(true);
-      setNotice({ message: "", error: "" });
-      try {
-        const response = await decideCommunityRequest(request.request_id, "accepted");
-        onNavigate("redistribution", {
-          requestId: String(response.data?.request_id ?? request.request_id),
-        });
-      } catch (error) {
-        setNotice({ message: "", error: error.response?.data?.detail || error.message || "Unable to accept request." });
-      } finally {
-        setSaving(false);
-      }
-      return;
-    }
-    setSaving(true);
-    setNotice({ message: "", error: "" });
-    try {
-      await decideCommunityRequest(request.request_id, "rejected");
-      if (await load()) setNotice({ message: "Request declined.", error: "" });
-    } catch (error) {
-      setNotice({ message: "", error: error.response?.data?.detail || error.message || "Unable to decline request." });
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function cancelRequest(request) {
-    setSaving(true);
-    setNotice({ message: "", error: "" });
-    try {
-      await cancelCommunityRequest(request.request_id);
-      if (await load()) setNotice({ message: "Request cancelled.", error: "" });
-    } catch (error) {
-      setNotice({ message: "", error: error.response?.data?.detail || error.message || "Unable to cancel request." });
-    } finally {
-      setSaving(false);
-    }
-  }
 
   function openAgreement(request) {
     setAgreementRequest(request);
@@ -590,26 +549,36 @@ export default function CommunityManagement({ stores = [], onNavigate = () => {}
     }
   }
 
-  async function updateTransfer(request, status) {
-    if (status === "cancelled" && !window.confirm("Cancel this transfer? The reserved quantity will be released.")) return;
+
+  async function loadRecommendations(offerId) {
+    setRecommendationLoading(String(offerId));
+    setNotice({ message: "", error: "" });
+    try {
+      const response = await getCommunityRecommendations(offerId);
+      setRecommendationsByOffer((current) => ({ ...current, [String(offerId)]: response.data }));
+    } catch (error) {
+      setNotice({ message: "", error: communityErrorMessage(error, "Unable to calculate store matches.") });
+    } finally {
+      setRecommendationLoading("");
+    }
+  }
+
+  async function chooseRecipient(offer, candidate) {
+    if (!window.confirm(`Select ${candidate.store_name} as the pickup store for ${offer.product_name}? They must confirm before contact details are shared.`)) return;
     setSaving(true);
     setNotice({ message: "", error: "" });
     try {
-      await updateTransferStatus(request.transfer_id, status);
+      await selectCommunityRecipient(offer.offer_id, candidate.request_id);
       const refreshed = await load();
-      setDetailsRequest(null);
-      if (refreshed) setNotice({
-        message: status === "in_transit" ? "Stock marked as dispatched."
-          : status === "cancelled" ? "Transfer cancelled and reserved quantity released."
-            : "Receipt confirmed.",
-        error: "",
-      });
+      if (refreshed) setNotice({ message: `${candidate.store_name} was invited to confirm pickup. Stock has not been deducted.`, error: "" });
+      await loadRecommendations(offer.offer_id);
     } catch (error) {
-      setNotice({ message: "", error: error.response?.data?.detail || error.message || "Unable to update transfer." });
+      setNotice({ message: "", error: error.response?.data?.detail || error.message || "Unable to select recipient." });
     } finally {
       setSaving(false);
     }
   }
+
 
   async function closeOffer(offer) {
     setSaving(true);
@@ -758,9 +727,13 @@ export default function CommunityManagement({ stores = [], onNavigate = () => {}
         </div>
       </div>
       {incoming && request.status === "pending" && <div className="mm-request-actions">
-        <button type="button" className="mm-button primary" disabled={saving} onClick={() => decideRequest(request, "accepted")}>Accept request</button>
-        <button type="button" className="mm-button danger" disabled={saving} onClick={() => decideRequest(request, "rejected")}>Decline request</button>
+        <span className="mm-muted">Compare the interested stores under My Shared Products and select one recipient.</span>
       </div>}
+      {!incoming && request.status === "under_review" && <div className="mm-request-actions">
+        <span className="mm-muted">Your store was selected. Confirm or decline the pickup invitation in Redistribution.</span>
+        <button type="button" className="mm-button primary" onClick={() => onNavigate("redistribution", { requestId: String(request.request_id) })}>Review invitation</button>
+      </div>}
+      {incoming && request.status === "under_review" && <div className="mm-request-actions"><span className="mm-muted">Invitation sent. Waiting for the selected store to confirm pickup.</span></div>}
       {incoming && request.status === "accepted" && request.agreement_status !== "confirmed" && <div className="mm-request-actions">
         <button type="button" className="mm-button primary" disabled={saving} onClick={() => openAgreement(request)}>Confirm transfer</button>
       </div>}
@@ -770,7 +743,7 @@ export default function CommunityManagement({ stores = [], onNavigate = () => {}
       {!incoming && ["pending", "accepted"].includes(request.status) && !request.transfer_id && <div className="mm-request-actions">
         <button type="button" className="mm-button light" disabled={saving} onClick={() => cancelRequest(request)}>Cancel request</button>
       </div>}
-      {request.transfer_id && <TransferProgress request={request} currentStoreId={currentStoreId} onTransfer={updateTransfer} saving={saving} />}
+      {request.transfer_id && <TransferProgress request={request} onManage={(selected) => onNavigate("redistribution", { requestId: String(selected.request_id) })} />}
     </article>
   );
 
@@ -818,7 +791,7 @@ export default function CommunityManagement({ stores = [], onNavigate = () => {}
             return <div id={`community-offer-${offer.offer_id}`} key={offer.offer_id}>
               <OfferCard offer={offer} ownListing={ownListing}
                 activeRequest={activeOfferRequests.get(`${offer.offer_id}:${currentStoreId}`)}
-                onRequest={(selectedOffer) => { setRequestOffer(selectedOffer); setRequestQuantity("1"); setRequestMessage(""); }}
+                onRequest={(selectedOffer) => { setRequestOffer(selectedOffer); setRequestQuantity("1"); setRequestMessage(""); setRequestMaxUnitPrice(""); }}
                 canRequest={selectedOfferCanBeRequested(offer, currentStoreId)}
                 onClose={closeOffer} saving={saving} />
             </div>;
@@ -874,7 +847,7 @@ export default function CommunityManagement({ stores = [], onNavigate = () => {}
             return <div id={`community-offer-${offer.offer_id}`} key={offer.offer_id}>
               <OfferCard offer={offer} ownListing={ownListing}
                 activeRequest={activeOfferRequests.get(`${offer.offer_id}:${currentStoreId}`)}
-                onRequest={(selectedOffer) => { setRequestOffer(selectedOffer); setRequestQuantity("1"); setRequestMessage(""); }}
+                onRequest={(selectedOffer) => { setRequestOffer(selectedOffer); setRequestQuantity("1"); setRequestMessage(""); setRequestMaxUnitPrice(""); }}
                 canRequest={selectedOfferCanBeRequested(offer, currentStoreId)}
                 onClose={closeOffer} saving={saving} />
             </div>;
@@ -891,7 +864,7 @@ export default function CommunityManagement({ stores = [], onNavigate = () => {}
       <div className="mm-panel-heading"><div><h3>My Requests</h3><p>Review every stock request from submission through receipt.</p></div>
         <label className="mm-select-field mm-compact-select">Status
           <select value={requestStatusFilter} onChange={(event) => setRequestStatusFilter(event.target.value)}>
-            <option value="all">All requests</option><option value="pending">Pending</option><option value="accepted">Accepted</option>
+            <option value="all">All requests</option><option value="pending">Pending</option><option value="invitation">Selected invitation</option><option value="accepted">Accepted</option>
             <option value="declined">Declined</option><option value="waiting">Waiting for confirmation</option>
             <option value="dispatched">Dispatched</option><option value="received">Received</option><option value="cancelled">Cancelled</option>
           </select>
@@ -918,7 +891,7 @@ export default function CommunityManagement({ stores = [], onNavigate = () => {}
                 ownListing
                 manageListing
                 incomingCount={rows.length}
-                hasActiveRequests={rows.some((request) => ["pending", "accepted"].includes(request.status))}
+                hasActiveRequests={rows.some((request) => ["pending", "under_review", "accepted"].includes(request.status))}
                 onClose={closeOffer}
                 onEdit={beginEditOffer}
                 onViewRequests={(selectedOffer) => setExpandedOfferId((current) =>
@@ -929,6 +902,18 @@ export default function CommunityManagement({ stores = [], onNavigate = () => {}
               {expanded && <div className="mm-shared-requests">
                 <div className="mm-panel-subsection"><div><h4>Requests for {offer.product_name}</h4><p>Compare all requests for this listing together.</p></div>
                   <StatusBadge>{rows.length} {rows.length === 1 ? "request" : "requests"}</StatusBadge>
+                </div>
+                <div className="mm-recommendation-panel">
+                  <div className="mm-panel-subsection"><div><h4><Sparkles size={16} /> Top store matches</h4><p>Compare eligible requests using real road routes when available, requested quantity, price budget, expiry and pickup preference.</p></div>
+                    <button type="button" className="mm-button primary small" disabled={recommendationLoading === String(offer.offer_id) || !rows.some((request) => request.status === "pending")} onClick={() => loadRecommendations(offer.offer_id)}>{recommendationLoading === String(offer.offer_id) ? "Calculating…" : "Find best 5 stores"}</button>
+                  </div>
+                  {recommendationsByOffer[String(offer.offer_id)] && <>
+                    <p className="mm-recommendation-note">Transparent weighted matching: route distance, quantity fit, stated price ceiling, expiry urgency and pickup compatibility. Missing route or budget data is not invented.</p>
+                    {recommendationsByOffer[String(offer.offer_id)].recommendations?.length ? <div className="mm-recommendation-list">{recommendationsByOffer[String(offer.offer_id)].recommendations.map((candidate) => <article className="mm-recommendation-card" key={candidate.request_id}>
+                      <div className="mm-recommendation-rank">#{candidate.rank}</div><div className="mm-recommendation-content"><strong>{candidate.store_name || "Requesting store"}</strong><span>{candidate.city || "City unavailable"} · Requested {candidate.quantity_requested} {offer.unit || "units"}</span><small>{candidate.route_available ? `${candidate.route_distance_km} km road route · about ${Math.round(candidate.route_duration_minutes)} min` : "Road route unavailable"}{candidate.max_unit_price != null ? ` · Budget ${currency(candidate.max_unit_price)}/unit` : " · No budget supplied"}</small><small>{(candidate.reasons || []).slice(0, 3).join(" · ")}</small></div><div className="mm-recommendation-score"><strong>{candidate.match_score}%</strong><span>match</span><button type="button" className="mm-button primary small" disabled={saving || rows.some((request) => request.status === "under_review")} onClick={() => chooseRecipient(offer, candidate)}>Select store</button></div>
+                    </article>)}</div> : <div className="mm-empty"><strong>No eligible matches yet</strong><span>Requests that exceed available stock or stated price limits will not be recommended.</span></div>}
+                    {rows.some((request) => request.status === "under_review") && <p className="mm-muted">One selected store is already being asked to confirm. Wait for its response before choosing another.</p>}
+                  </>}
                 </div>
                 {rows.length ? <div className="mm-request-list">{rows.map((request) => requestCard(request, true))}</div>
                   : <div className="mm-empty"><strong>No requests for this listing</strong><span>New requests will appear here.</span></div>}
@@ -966,6 +951,8 @@ export default function CommunityManagement({ stores = [], onNavigate = () => {}
         </div>
         <form className="mm-form-grid" onSubmit={submitRequest}>
           <label>Quantity requested<input type="number" required min="1" max={requestOffer.quantity_unreserved ?? requestOffer.quantity_available} value={requestQuantity} onChange={(event) => setRequestQuantity(event.target.value)} /></label>
+          {requestOffer.transfer_type === "for_sale" && <label>Maximum unit price you can pay (₹)<input type="number" min="0" step="0.01" value={requestMaxUnitPrice} onChange={(event) => setRequestMaxUnitPrice(event.target.value)} placeholder="Optional budget" /></label>}
+          <div className="mm-form-note wide">Collection only: your store owner collects the stock from the offering store using your own vehicle.</div>
           <label className="wide">Optional message<textarea rows="2" maxLength="1000" value={requestMessage} onChange={(event) => setRequestMessage(event.target.value)} placeholder="Add a short note for the store" /></label>
           <div className="mm-form-actions"><button type="button" className="mm-button light" onClick={() => setRequestOffer(null)} disabled={saving}>Cancel</button><button type="submit" className="mm-button primary" disabled={saving || Number(requestQuantity) > Number(requestOffer.quantity_unreserved ?? requestOffer.quantity_available)}>{saving ? "Sending…" : "Submit request"}</button></div>
         </form>
@@ -1011,6 +998,10 @@ export default function CommunityManagement({ stores = [], onNavigate = () => {}
             <div><span>Instructions</span><strong>{detailsRequest.agreement_instructions || "None"}</strong></div>
           </>}
         </div>
+        { ["accepted", "completed"].includes(detailsRequest.status) && <section className="mm-agreement-summary">
+          <div><span>Offering store contact</span><strong>{detailsRequest.offering_store_name} · {detailsRequest.offering_store_phone || "Phone unavailable"} · {detailsRequest.offering_store_address || "Address unavailable"}</strong></div>
+          <div><span>Receiving store contact</span><strong>{detailsRequest.requesting_store_name} · {detailsRequest.requesting_store_phone || "Phone unavailable"} · {detailsRequest.requesting_store_address || "Address unavailable"}</strong></div>
+        </section>}
         {detailsRequest.transfer_id && detailsRequest.offering_store_latitude != null
           && detailsRequest.offering_store_longitude != null
           && detailsRequest.requesting_store_latitude != null
@@ -1053,8 +1044,9 @@ export default function CommunityManagement({ stores = [], onNavigate = () => {}
             <button type="submit" className="mm-button primary" disabled={saving || !messageDraft.trim()}>Send message</button>
           </form>
         </section>}
-        {detailsRequest.transfer_id && <TransferProgress request={detailsRequest} currentStoreId={currentStoreId} onTransfer={updateTransfer} saving={saving} />}
+        {detailsRequest.transfer_id && <TransferProgress request={detailsRequest} onManage={(selected) => onNavigate("redistribution", { requestId: String(selected.request_id) })} />}
       </section>
     </div>}
+
   </div>;
 }

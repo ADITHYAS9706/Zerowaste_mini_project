@@ -144,3 +144,15 @@ export const createStaff = (data) => api.post("/staff/", data);
 export const updateStaffStatus = (userId, isActive) => api.patch(`/staff/${encodeURIComponent(userId)}`, { is_active: isActive });
 
 export default api;
+
+// Offering store selects one requesting store as the recipient.
+export const selectCommunityRecipient = (offerId, requestId) =>
+  api.post(`/community/offers/${offerId}/select-recipient`, {
+    request_id: requestId
+  });
+
+// Selected receiving store accepts or declines the invitation.
+export const respondToCommunitySelection = (requestId, accepted) =>
+  api.post(`/community/requests/${requestId}/selection-response`, {
+    accepted: Boolean(accepted)
+  });

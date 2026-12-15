@@ -21,6 +21,7 @@ import {
   XCircle,
 } from "lucide-react";
 import ThemePreferenceControl from "../../components/ThemePreferenceControl";
+import RedistributionManagementPage from "./RedistributionManagement";
 import {
   Bar,
   BarChart,
@@ -63,7 +64,6 @@ import { logout } from "../../services/auth";
 import StoreMap from "../../components/StoreMap";
 import BarcodeScanner from "../../components/BarcodeScanner";
 import { parseProductScan } from "../../productScan";
-import RedistributionManagementView from "./RedistributionManagement";
 import "./ManagerModules.css";
 
 const currency = (value) => `₹${(Number(value) || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
@@ -677,7 +677,7 @@ export function ExpiryManagement({ onNavigate = () => {} }) {
     fulfillment_option: "pickup",
     description: "",
   });
-  async function load() { setLoading(true); notice.clear(); try { const response = await getExpiry(); const nextRows = Array.isArray(response.data) ? response.data : []; setRows(nextRows); setSelected((current) => current.filter((id) => nextRows.some((row) => row.batch_id === id && row.expiry_status === "near" && Number(row.quantity_shareable ?? row.quantity_remaining) > 0))); } catch (error) { notice.setError(errorText(error)); } finally { setLoading(false); } }
+  async function load() { setLoading(true); notice.clear(); try { const response = await getExpiry(); const nextRows = Array.isArray(response.data) ? response.data : []; setRows(nextRows); setSelected((current) => current.filter((id) => nextRows.some((row) => row.batch_id === id && row.expiry_status !== "expired" && Number(row.quantity_shareable ?? row.quantity_remaining) > 0))); } catch (error) { notice.setError(errorText(error)); } finally { setLoading(false); } }
   useEffect(() => { load(); }, []);
   const expired = rows.filter((row) => row.expiry_status === "expired");
   const near = rows.filter((row) => row.expiry_status === "near");
@@ -689,7 +689,7 @@ export function ExpiryManagement({ onNavigate = () => {} }) {
     return matchesFilter && matchesSearch;
   });
   const eligible = rows.filter((row) =>
-    row.expiry_status === "near"
+    row.expiry_status !== "expired"
     && Number(row.quantity_shareable ?? row.quantity_remaining) > 0
   );
   const selectedRows = eligible.filter((row) => selected.includes(row.batch_id));
@@ -728,10 +728,10 @@ export function ExpiryManagement({ onNavigate = () => {} }) {
           transfer_type: shareValues.transfer_type,
           unit_price: shareValues.transfer_type === "free" ? 0 : Number(shareValues.unit_price),
           sharing_radius_km: Number(shareValues.sharing_radius_km),
-          fulfillment_option: shareValues.fulfillment_option,
+          fulfillment_option: "pickup",
           description: shareValues.description || null,
           notes: shareValues.description || null,
-          near_expiry: true,
+          near_expiry: batch.expiry_status === "near",
         });
         publishedCount += 1;
         if (response.data?.offer_id) publishedIds.push(response.data.offer_id);
@@ -741,6 +741,10 @@ export function ExpiryManagement({ onNavigate = () => {} }) {
       setPublishedOfferId(publishedIds[0] || null);
       await load();
       notice.setMessage(`${publishedCount} ${publishedCount === 1 ? "offer" : "offers"} published. Stock has not been deducted.`);
+      if (publishedIds[0]) {
+        localStorage.setItem("zerowastenet_community_offer_to_open", String(publishedIds[0]));
+        onNavigate("community");
+      }
     } catch (error) {
       setPublishedOfferId(publishedIds[0] || null);
       if (publishedCount > 0) {
@@ -764,7 +768,7 @@ export function ExpiryManagement({ onNavigate = () => {} }) {
     <section className="mm-panel">
       <div className="mm-panel-heading"><div><h3>Expiry register</h3><p>Current date is evaluated by the database server.</p></div><label className="mm-search"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search product, batch or store" /></label></div>
       <div className="mm-filter-row">{[{ id: "all", label: "All lots", count: rows.length }, { id: "expired", label: "Expired", count: expired.length }, { id: "near", label: "Near expiry", count: near.length }, { id: "safe", label: "Safe", count: safe.length }].map((item) => <button type="button" key={item.id} className={`mm-filter ${filter === item.id ? "active" : ""}`} onClick={() => setFilter(item.id)}>{item.label}<span>{item.count}</span></button>)}</div>
-      {eligible.length > 0 && <p className="mm-muted">Share eligible near-expiry batches one at a time using the action on each row.</p>}
+      {eligible.length > 0 && <p className="mm-muted">Share any non-expired batch with remaining stock using the action on each row.</p>}
       {showShare && <div className="mm-sharing-backdrop" onMouseDown={(event) => event.target === event.currentTarget && !savingShare && setShowShare(false)}>
         <section className="mm-sharing-dialog" role="dialog" aria-modal="true" aria-labelledby="share-dialog-title">
           <div className="mm-panel-heading"><div><h3 id="share-dialog-title">Share with stores</h3><p>Publishing does not change your stock.</p></div><button type="button" className="mm-close" onClick={() => setShowShare(false)} aria-label="Close dialog">×</button></div>
@@ -779,7 +783,7 @@ export function ExpiryManagement({ onNavigate = () => {} }) {
             <label>Offer type<select value={shareValues.transfer_type} onChange={(event) => setShareValues((v) => ({ ...v, transfer_type: event.target.value }))}><option value="free">Free</option><option value="for_sale">For Sale</option></select></label>
             <label>Price per unit (₹)<input type="number" required={shareValues.transfer_type === "for_sale"} disabled={shareValues.transfer_type === "free"} min="0" step="0.01" value={shareValues.transfer_type === "free" ? "0" : shareValues.unit_price} onChange={(event) => setShareValues((v) => ({ ...v, unit_price: event.target.value }))} /></label>
             <label>Sharing radius (km)<input type="number" required min="1" max="500" value={shareValues.sharing_radius_km} onChange={(event) => setShareValues((v) => ({ ...v, sharing_radius_km: event.target.value }))} /></label>
-            <label>Collection or delivery<select value={shareValues.fulfillment_option} onChange={(event) => setShareValues((v) => ({ ...v, fulfillment_option: event.target.value }))}><option value="pickup">Collection</option><option value="delivery">Delivery</option><option value="either">Either</option></select></label>
+            <div className="mm-form-note">Pickup only: the selected receiving store owner visits your store and collects the stock using their own vehicle.</div>
             <label className="wide">Optional message<textarea rows="2" maxLength="1000" value={shareValues.description} onChange={(event) => setShareValues((v) => ({ ...v, description: event.target.value }))} placeholder="Add any useful collection or handling details" /></label>
             <div className="mm-form-actions"><button type="button" className="mm-button light" onClick={() => setShowShare(false)} disabled={savingShare}>Cancel</button><button type="submit" className="mm-button primary" disabled={savingShare || !maxShareQuantity || Number(shareValues.quantity_available) > maxShareQuantity}>{savingShare ? "Publishing…" : "Publish offer"}</button></div>
           </form>
@@ -834,7 +838,7 @@ export function ForecastManagement({ stores = [] }) {
 
 // ------------------------------ REDISTRIBUTION ------------------------------
 export function RedistributionManagement(props) {
-  return <RedistributionManagementView {...props} />;
+  return <RedistributionManagementPage {...props} />;
 }
 
 export function LegacyRedistributionManagement({ stores = [], requestId = "", onNavigate = () => {} }) {
@@ -843,8 +847,7 @@ export function LegacyRedistributionManagement({ stores = [], requestId = "", on
   const [loading, setLoading] = useState(true);
   const [savingKey, setSavingKey] = useState("");
   const [search, setSearch] = useState("");
-  const [transferFilter, setTransferFilter] = useState("all");
-  const [activeTab, setActiveTab] = useState("incoming");
+  const [activeTab, setActiveTab] = useState("overview");
   const [selectedMessageRequest, setSelectedMessageRequest] = useState(null);
   const [agreementRequest, setAgreementRequest] = useState(null);
   const [agreementValues, setAgreementValues] = useState(null);
@@ -852,7 +855,6 @@ export function LegacyRedistributionManagement({ stores = [], requestId = "", on
   const [messageDraft, setMessageDraft] = useState("");
   const [messageLoading, setMessageLoading] = useState(false);
   const [selectedTrackingRequest, setSelectedTrackingRequest] = useState(null);
-  const [selectedRequestId, setSelectedRequestId] = useState("");
   const [routeData, setRouteData] = useState(null);
   const [routeError, setRouteError] = useState("");
   const [routeLoading, setRouteLoading] = useState(false);
@@ -894,12 +896,12 @@ export function LegacyRedistributionManagement({ stores = [], requestId = "", on
           request,
           ...current.filter((row) => String(row.request_id) !== String(request.request_id)),
         ]);
-        if (request.transfer_id && ["accepted", "preparing", "in_transit"].includes(request.transfer_status)) {
-          setActiveTab("tracking");
-        } else if (request.transfer_status === "received" || request.transfer_status === "completed" || request.status === "completed") {
+        if (["received", "completed", "cancelled"].includes(request.transfer_status) || ["completed", "rejected", "cancelled"].includes(request.status)) {
           setActiveTab("history");
+        } else if (request.transfer_id && ["accepted", "preparing", "in_transit"].includes(request.transfer_status)) {
+          setActiveTab("active");
         } else {
-          setActiveTab(request.status === "accepted" ? "accepted" : "incoming");
+          setActiveTab("requests");
         }
         selectTrackingRequestRef.current?.(request);
       })
@@ -914,22 +916,12 @@ export function LegacyRedistributionManagement({ stores = [], requestId = "", on
   }, []);
 
   const query = search.trim().toLowerCase();
-  const visibleTransfers = transfers.filter((row) => {
-    const matchesSearch = !query || [row.product_name, row.from_store_name, row.to_store_name, row.status].some((value) => String(value ?? "").toLowerCase().includes(query));
-    return !row.request_id && matchesSearch && (transferFilter === "all" || String(row.status || "").toLowerCase() === transferFilter);
-  });
-  const acceptedCommunityRequests = communityRequests.filter((request) => request.status === "accepted");
   const currentStoreId = String(stores[0]?.store_id || "");
-  const mappableStores = stores.filter((store) =>
-    store.latitude != null
-    && store.longitude != null
-    && Number.isFinite(Number(store.latitude))
-    && Number.isFinite(Number(store.longitude))
-    && Number(store.latitude) >= -90
-    && Number(store.latitude) <= 90
-    && Number(store.longitude) >= -180
-    && Number(store.longitude) <= 180
+  const acceptedCommunityRequests = communityRequests.filter((request) =>
+    request.status === "accepted"
+    && [String(request.offering_store_id), String(request.requesting_store_id)].includes(currentStoreId)
   );
+
   const incomingCommunityRequests = communityRequests.filter((request) =>
     String(request.offering_store_id) === currentStoreId
     && ["pending", "accepted"].includes(request.status)
@@ -938,28 +930,27 @@ export function LegacyRedistributionManagement({ stores = [], requestId = "", on
     !row.request_id && String(row.to_store) === currentStoreId && ["requested", "pending"].includes(row.status)
   );
   const activeTransfers = transfers.filter((row) =>
-    !row.request_id && ["accepted", "preparing", "in_transit"].includes(row.status)
+    !row.request_id
+    && ["accepted", "preparing", "in_transit"].includes(row.status)
+    && [String(row.from_store), String(row.to_store)].includes(currentStoreId)
   );
   const completedTransfers = transfers.filter((row) =>
-    !row.request_id && ["received", "completed"].includes(row.status)
+    !row.request_id
+    && ["received", "completed"].includes(row.status)
+    && [String(row.from_store), String(row.to_store)].includes(currentStoreId)
   );
   const activeCommunityTransfers = communityRequests.filter((request) =>
-    request.transfer_id && ["accepted", "preparing", "in_transit"].includes(request.transfer_status)
+    request.transfer_id
+    && [String(request.offering_store_id), String(request.requesting_store_id)].includes(currentStoreId)
+    && ["accepted", "preparing", "in_transit"].includes(request.transfer_status)
   );
   const communityHistory = communityRequests.filter((request) =>
-    ["rejected", "cancelled"].includes(request.status)
-    || ["received", "completed", "cancelled"].includes(request.transfer_status)
-  );
-  const unreadMessageCount = communityRequests.reduce(
-    (total, request) => total + Number(request.unread_message_count || 0), 0
+    [String(request.offering_store_id), String(request.requesting_store_id)].includes(currentStoreId)
+    && (["rejected", "cancelled"].includes(request.status)
+      || ["received", "completed", "cancelled"].includes(request.transfer_status))
   );
   const unreadNotificationCount = notifications.filter((notification) => !notification.is_read).length;
-  const incomingOfferGroups = [...incomingCommunityRequests.reduce((groups, request) => {
-    const key = String(request.offer_id);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(request);
-    return groups;
-  }, new Map()).entries()].map(([offerId, requests]) => ({ offerId, requests }));
+
   const agreementFulfillmentChoices = agreementRequest
     ? agreementRequest.preferred_fulfillment && agreementRequest.preferred_fulfillment !== "either"
       ? [agreementRequest.preferred_fulfillment]
@@ -967,11 +958,13 @@ export function LegacyRedistributionManagement({ stores = [], requestId = "", on
         ? ["pickup", "delivery", "either"]
         : [agreementRequest.fulfillment_option || "pickup"]
     : [];
+  const selectedSourceLatitude = selectedTrackingRequest?.offering_store_latitude ?? selectedTrackingRequest?.from_store_latitude;
+  const selectedSourceLongitude = selectedTrackingRequest?.offering_store_longitude ?? selectedTrackingRequest?.from_store_longitude;
+  const selectedDestinationLatitude = selectedTrackingRequest?.requesting_store_latitude ?? selectedTrackingRequest?.to_store_latitude;
+  const selectedDestinationLongitude = selectedTrackingRequest?.requesting_store_longitude ?? selectedTrackingRequest?.to_store_longitude;
   const selectedHasRouteCoordinates = Boolean(
-    selectedTrackingRequest?.offering_store_latitude != null
-    && selectedTrackingRequest?.offering_store_longitude != null
-    && selectedTrackingRequest?.requesting_store_latitude != null
-    && selectedTrackingRequest?.requesting_store_longitude != null
+    selectedSourceLatitude != null && selectedSourceLongitude != null
+    && selectedDestinationLatitude != null && selectedDestinationLongitude != null
   );
   const selectedAgreedQuantity = Number(
     selectedTrackingRequest?.transfer_quantity
@@ -986,32 +979,24 @@ export function LegacyRedistributionManagement({ stores = [], requestId = "", on
       ?? 0
   );
   const selectedProductCost = selectedAgreedQuantity * selectedUnitPrice;
-  const selectedTermsConfirmed = selectedTrackingRequest?.agreement_status === "confirmed";
-  const selectedTransferStatus = selectedTrackingRequest?.transfer_status || "";
+  const selectedTransferStatus = selectedTrackingRequest?.transfer_status || (!selectedTrackingRequest?.request_id ? selectedTrackingRequest?.status : "");
+  const selectedTermsConfirmed = selectedTrackingRequest?.request_id
+    ? selectedTrackingRequest?.agreement_status === "confirmed"
+    : ["accepted", "preparing", "in_transit", "received", "completed"].includes(selectedTransferStatus);
   const selectedDispatchDate = selectedTrackingRequest?.transfer_agreed_dispatch_date
     ?? selectedTrackingRequest?.agreed_dispatch_date;
   const selectedDispatchTime = selectedTrackingRequest?.transfer_agreed_dispatch_time
     ?? selectedTrackingRequest?.agreed_dispatch_time;
-  const selectedTimeline = [
-    { label: "Request submitted", complete: Boolean(selectedTrackingRequest?.request_id) },
-    { label: "Accepted", complete: ["accepted", "completed"].includes(selectedTrackingRequest?.status) },
-    { label: "Stores coordinating", complete: ["accepted", "completed"].includes(selectedTrackingRequest?.status) },
-    { label: "Terms confirmed", complete: selectedTermsConfirmed },
-    { label: "Ready for dispatch", complete: Boolean(selectedTrackingRequest?.transfer_id) },
-    { label: "Dispatched", complete: Boolean(selectedTrackingRequest?.dispatched_at) || ["in_transit", "received", "completed"].includes(selectedTransferStatus) },
-    { label: "Received", complete: Boolean(selectedTrackingRequest?.received_at) || ["received", "completed"].includes(selectedTransferStatus) },
-    { label: "Completed", complete: selectedTrackingRequest?.status === "completed" || selectedTransferStatus === "completed" },
-  ];
+
 
   async function selectTrackingRequest(request) {
     setSelectedTrackingRequest(request);
-    setSelectedRequestId(request.request_id ? String(request.request_id) : "");
     setRouteData(null);
     setRouteError("");
     setRouteLoading(false);
     routeControllerRef.current?.abort();
     if (request.request_id && String(requestId || "") !== String(request.request_id)) {
-      setActiveTab(request.status === "accepted" ? "accepted" : "incoming");
+      setActiveTab(request.transfer_id ? "active" : "requests");
       onNavigate("redistribution", { requestId: String(request.request_id) });
       return;
     }
@@ -1188,8 +1173,61 @@ export function LegacyRedistributionManagement({ stores = [], requestId = "", on
     }
   }
 
-  return <div className="mm-page">
-    <PageHeading title="Redistribution Centre" description="Review store requests, agree on transfer terms, and follow each stock movement." icon={ArrowLeftRight} action={<div className="mm-heading-actions">
+  const sentCommunityRequests = communityRequests.filter((request) =>
+    String(request.requesting_store_id) === currentStoreId
+    && ["pending", "accepted"].includes(request.status)
+  );
+  const sentDirectRequests = transfers.filter((row) =>
+    !row.request_id && String(row.from_store) === currentStoreId && ["requested", "pending"].includes(row.status)
+  );
+  const directHistory = transfers.filter((row) =>
+    !row.request_id && ["rejected", "cancelled"].includes(row.status)
+    && [String(row.from_store), String(row.to_store)].includes(currentStoreId)
+  );
+  const pendingReviewRequests = incomingCommunityRequests.filter((request) => request.status === "pending");
+  const pendingAgreementRequests = acceptedCommunityRequests.filter((request) => {
+    if (request.agreement_status === "confirmed") return false;
+    const isSource = String(request.offering_store_id) === currentStoreId;
+    const isDestination = String(request.requesting_store_id) === currentStoreId;
+    if (!isSource && !isDestination) return false;
+    return isSource ? !request.source_confirmed : !request.destination_confirmed;
+  });
+  const pendingCommunityDispatches = activeCommunityTransfers.filter((request) =>
+    String(request.offering_store_id) === currentStoreId
+    && ["accepted", "preparing"].includes(request.transfer_status)
+    && request.agreement_status === "confirmed"
+  );
+  const pendingCommunityReceipts = activeCommunityTransfers.filter((request) =>
+    String(request.requesting_store_id) === currentStoreId && request.transfer_status === "in_transit"
+  );
+  const pendingDirectDispatches = activeTransfers.filter((transfer) =>
+    String(transfer.from_store) === currentStoreId && ["accepted", "preparing"].includes(transfer.status)
+  );
+  const pendingDirectReceipts = activeTransfers.filter((transfer) =>
+    String(transfer.to_store) === currentStoreId && transfer.status === "in_transit"
+  );
+  const pendingActionCount = pendingReviewRequests.length + pendingAgreementRequests.length
+    + pendingCommunityDispatches.length + pendingCommunityReceipts.length
+    + incomingTransfers.length + pendingDirectDispatches.length + pendingDirectReceipts.length;
+  const directIncomingRows = incomingTransfers.filter((transfer) =>
+    !query || [transfer.product_name, transfer.from_store_name, transfer.to_store_name, transfer.status].some((value) => String(value ?? "").toLowerCase().includes(query))
+  );
+  const visibleIncomingRequests = incomingCommunityRequests.filter((request) =>
+    !query || [request.product_name, request.requesting_store_name, request.requesting_store_city, request.status].some((value) => String(value ?? "").toLowerCase().includes(query))
+  );
+  const visibleSentRequests = sentCommunityRequests.filter((request) =>
+    !query || [request.product_name, request.offering_store_name, request.offering_store_city, request.status].some((value) => String(value ?? "").toLowerCase().includes(query))
+  );
+
+  function closeSelectedDetails() {
+    setSelectedTrackingRequest(null);
+    setRouteData(null);
+    setRouteError("");
+  }
+
+
+  return <div className="mm-page rm-page">
+    <PageHeading title="Redistribution" description="Move surplus stock between stores through one clear request, agreement and delivery process." icon={ArrowLeftRight} action={<div className="mm-heading-actions">
       <div className="mm-notification-wrap">
         <button type="button" className="mm-notification-button" aria-label={`${unreadNotificationCount} unread notifications`} aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen((open) => !open)}>
           <Bell size={17} />{unreadNotificationCount > 0 && <span>{unreadNotificationCount}</span>}
@@ -1197,8 +1235,8 @@ export function LegacyRedistributionManagement({ stores = [], requestId = "", on
         {notificationsOpen && <div className="mm-notification-panel">
           <div className="mm-notification-heading"><strong>Notifications</strong><span>{unreadNotificationCount} unread</span></div>
           {notifications.length ? notifications.map((notification) => <article key={notification.notification_id} className={notification.is_read ? "" : "unread"}>
-            <strong>{notification.title}</strong><p>{notification.body}</p><small>{dateLabel(notification.created_at)}</small>
-            {notification.interest_id && <button type="button" className="mm-button small primary" onClick={() => openRequestNotification(notification)}>View in Redistribution</button>}
+            <strong>{notification.title}</strong><p>{notification.body}</p><small>{dateTimeLabel(notification.created_at)}</small>
+            {notification.interest_id && <button type="button" className="mm-button small primary" onClick={() => openRequestNotification(notification)}>Open request</button>}
             {!notification.is_read && <button type="button" className="mm-button small light" onClick={() => markNotificationRead(notification)}>Mark as read</button>}
           </article>) : <p className="mm-muted">No notifications yet.</p>}
         </div>}
@@ -1206,251 +1244,195 @@ export function LegacyRedistributionManagement({ stores = [], requestId = "", on
       <button type="button" className="mm-button light" onClick={load} disabled={loading}><RefreshCw size={15} /> Refresh</button>
     </div>} />
     <Notice {...notice} onDismiss={notice.clear} />
-    <section className="mm-stat-grid">
-      <StatCard label="Incoming Requests" value={loading ? "—" : number(incomingCommunityRequests.filter((request) => request.status === "pending").length + incomingTransfers.length)} note="Waiting for your store's review" icon={ClipboardList} tone="blue" />
-      <StatCard label="Awaiting Confirmation" value={loading ? "—" : number(acceptedCommunityRequests.filter((request) => request.agreement_status !== "confirmed").length)} note="Both stores must confirm the same terms" icon={ArrowLeftRight} />
-      <StatCard label="Active Redistributions" value={loading ? "—" : number(activeCommunityTransfers.length + activeTransfers.length)} note="Accepted, preparing, or in transit" icon={Package} tone="green" />
-      <StatCard label="Completed Transfers" value={loading ? "—" : number(communityHistory.filter((request) => ["received", "completed"].includes(request.transfer_status)).length + completedTransfers.length)} note="Stock received by the destination store" icon={Package} />
+
+    <section className="mm-stat-grid rm-stat-grid" aria-label="Redistribution summary">
+      <StatCard label="Incoming Requests" value={loading ? "—" : number(pendingReviewRequests.length + incomingTransfers.length)} note="Waiting for your review" icon={ClipboardList} tone="blue" />
+      <StatCard label="Awaiting My Action" value={loading ? "—" : number(pendingActionCount)} note="Requests that need your store" icon={Bell} tone="orange" />
+      <StatCard label="Active Transfers" value={loading ? "—" : number(activeCommunityTransfers.length + activeTransfers.length)} note="Accepted or moving between stores" icon={ArrowLeftRight} tone="green" />
+      <StatCard label="Completed" value={loading ? "—" : number(communityHistory.filter((request) => ["received", "completed"].includes(request.transfer_status)).length + completedTransfers.length)} note="Successfully received stock" icon={CheckCircle2} tone="purple" />
     </section>
-    {!selectedTrackingRequest && <section className="mm-panel">
-      <div className="mm-panel-heading"><div><h3>Redistribution map</h3><p>Store locations use saved coordinates. Open a request to view its road route and travel details.</p></div></div>
-      {mappableStores.length ? <>
-        <StoreMap
-          source={mappableStores[0]}
-          stores={mappableStores.slice(1)}
-          height={420}
-        />
-        <p className="mm-footnote">Select a request to see its source and destination connected on the map.</p>
-      </> : <p className="mm-route-fallback" role="status">No registered store coordinates are available to show on the map yet.</p>}
-    </section>}
-    <section className="mm-panel">
-      <div className="mm-panel-heading"><div><h3>Transfer request history</h3><p>Track redistribution requests already submitted for review and fulfilment.</p></div><div className="mm-panel-tools"><label className="mm-search"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search transfer records" /></label><label className="mm-select-field mm-compact-select">Status<select value={transferFilter} onChange={(event) => setTransferFilter(event.target.value)}><option value="all">All statuses</option><option value="requested">Requested</option><option value="accepted">Accepted</option><option value="rejected">Rejected</option><option value="completed">Completed</option></select></label></div></div>
-      {loading ? <LoadingLine /> : <DataTable rows={visibleTransfers} emptyTitle="No transfer requests yet" emptyDetail="New redistribution requests and their transfer progress will appear here." columns={[
-        { key: "transfer_id", label: "Request" }, { key: "product_name", label: "Product" }, { key: "from_store_name", label: "From" },
-        { key: "to_store_name", label: "To" }, { key: "transfer_quantity", label: "Quantity" }, { key: "status", label: "Status", render: (row) => <StatusTag status={row.status} /> },
-        { key: "created_at", label: "Created", render: (row) => dateLabel(row.created_at) },
-        { key: "actions", label: "Workflow", render: (row) => <div className="mm-row-actions">
-          {row.status === "requested" && String(row.to_store) === currentStoreId && <>
-            <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(row, "accepted")}>Accept</button>
-            <button type="button" className="mm-button small danger" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(row, "rejected")}>Reject</button>
-          </>}
-          {row.status === "accepted" && String(row.from_store) === currentStoreId && <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(row, "preparing")}>Prepare</button>}
-          {row.status === "preparing" && String(row.from_store) === currentStoreId && <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(row, "in_transit")}>Dispatch</button>}
-          {row.status === "in_transit" && String(row.to_store) === currentStoreId && <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(row, "received")}>Confirm receipt</button>}
-        </div> },
-      ]} />}
-    </section>
-    <nav className="mm-community-tabs" aria-label="Redistribution sections">
+
+    <nav className="rm-tabs" aria-label="Redistribution sections">
       {[
-        ["incoming", "Incoming Requests", incomingCommunityRequests.length + incomingTransfers.length],
-        ["accepted", "Accepted Requests", acceptedCommunityRequests.length],
-        ["messages", "Messages", unreadMessageCount],
-        ["tracking", "Active Transfers", activeCommunityTransfers.length + activeTransfers.length],
-        ["history", "Completed Transfers", communityHistory.length + completedTransfers.length],
+        ["overview", "Overview", pendingActionCount],
+        ["requests", "Requests", incomingCommunityRequests.length + sentCommunityRequests.length + incomingTransfers.length + sentDirectRequests.length],
+        ["active", "Active Transfers", activeCommunityTransfers.length + activeTransfers.length],
+        ["history", "History", communityHistory.length + completedTransfers.length + directHistory.length],
       ].map(([id, label, count]) => <button type="button" key={id} className={activeTab === id ? "active" : ""} onClick={() => setActiveTab(id)}>{label}<span>{count}</span></button>)}
     </nav>
-    {selectedTrackingRequest && selectedRequestId && <section className="mm-panel mm-selected-community-request">
-      <div className="mm-panel-heading"><div><h3>Request #{selectedTrackingRequest.request_id}</h3><p>Loaded from this request's server record</p></div><StatusTag status={communityRequestStatusLabel(selectedTrackingRequest)} /></div>
-      <div className="mm-selected-request-layout">
-        <div className="mm-selected-request-details">
-          <div className="mm-agreement-summary">
-            <div><span>Product</span><strong>{selectedTrackingRequest.product_name || "Product"}{selectedTrackingRequest.category ? ` · ${selectedTrackingRequest.category}` : ""}</strong></div>
-            <div><span>Batch</span><strong>{selectedTrackingRequest.batch_code || selectedTrackingRequest.batch_id || "Not provided"}</strong></div>
-            <div><span>Requested quantity</span><strong>{number(selectedTrackingRequest.quantity_requested)} {selectedTrackingRequest.unit || "units"}</strong></div>
-            <div><span>Available shared quantity</span><strong>{number(selectedTrackingRequest.quantity_available)} {selectedTrackingRequest.unit || "units"}</strong></div>
-            <div><span>Unit price</span><strong>{selectedTrackingRequest.transfer_type === "free" ? "Free" : `${currency(selectedUnitPrice)} / ${selectedTrackingRequest.unit || "unit"}`}</strong></div>
-            <div><span>{selectedTermsConfirmed ? "Product cost (agreed)" : "Proposed product cost"}</span><strong>{currency(selectedProductCost)}</strong></div>
-            <div><span>Transportation cost</span><strong>Not provided</strong></div>
-            <div><span>Total agreed cost</span><strong>{selectedTermsConfirmed ? currency(selectedProductCost) : "Pending mutual confirmation"}</strong></div>
-            <div><span>Expiry</span><strong>{dateLabel(selectedTrackingRequest.expiry_date)}</strong></div>
-            <div><span>Request date and time</span><strong>{dateTimeLabel(selectedTrackingRequest.created_at)}</strong></div>
-            <div><span>Collection / delivery</span><strong>{selectedTrackingRequest.agreed_fulfillment || selectedTrackingRequest.preferred_fulfillment || selectedTrackingRequest.fulfillment_option || "Not set"}</strong></div>
-            <div><span>Transfer date and time</span><strong>{selectedDispatchDate ? `${dateLabel(selectedDispatchDate)} · ${String(selectedDispatchTime || "").slice(0, 5) || "Time not set"}` : "Not set"}</strong></div>
-          </div>
-          <div className="mm-agreement-summary">
-            <div><span>Source store</span><strong>{selectedTrackingRequest.offering_store_name || "Store"} · {selectedTrackingRequest.offering_store_city || "City unavailable"}</strong><small>{selectedTrackingRequest.offering_store_address || "Address available after acceptance"}</small></div>
-            <div><span>Requesting store</span><strong>{selectedTrackingRequest.requesting_store_name || "Store"} · {selectedTrackingRequest.requesting_store_city || "City unavailable"}</strong><small>{selectedTrackingRequest.requesting_store_address || "Address available after acceptance"}</small></div>
-            <div><span>Source confirmed</span><strong>{selectedTrackingRequest.source_confirmed ? "Yes" : "Waiting"}</strong></div>
-            <div><span>Requesting store confirmed</span><strong>{selectedTrackingRequest.destination_confirmed ? "Yes" : "Waiting"}</strong></div>
-          </div>
-          {selectedTrackingRequest.message && <blockquote>{selectedTrackingRequest.message}</blockquote>}
-          <ol className="mm-request-timeline" aria-label="Request and transfer progress">
-            {selectedTimeline.map((step) => <li className={step.complete ? "complete" : ""} key={step.label}>{step.label}</li>)}
-          </ol>
+
+    {activeTab === "overview" && <>
+      <section className="mm-panel rm-overview-intro">
+        <div><span className="rm-eyebrow">YOUR STORE WORKFLOW</span><h3>My Pending Actions</h3><p>Only tasks that your currently signed-in store needs to complete are shown here.</p></div>
+        <span className="rm-pending-count">{loading ? "…" : pendingActionCount} pending</span>
+      </section>
+      {loading ? <section className="mm-panel"><LoadingLine text="Loading your pending actions…" /></section> : pendingActionCount === 0
+        ? <section className="mm-panel"><EmptyState title="You're all caught up" detail="There are no redistribution actions waiting for your store." /></section>
+        : <div className="rm-pending-list">
+          {pendingReviewRequests.map((request) => <article className="rm-action-card" key={`review-${request.request_id}`}>
+            <div className="rm-action-icon review"><ClipboardList size={19} /></div><div className="rm-action-content"><div className="rm-action-top"><strong>{request.product_name}</strong><StatusTag status="pending">Needs review</StatusTag></div><p>{request.requesting_store_name} requested {number(request.quantity_requested)} {request.unit || "units"} · Request #{request.request_id}</p><small>Next step: review the quantity and accept or decline this request.</small></div>
+            <div className="rm-action-buttons"><button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => reviewCommunityRequest(request, "accepted")}>Accept</button><button type="button" className="mm-button small danger" disabled={Boolean(savingKey)} onClick={() => reviewCommunityRequest(request, "rejected")}>Decline</button><button type="button" className="mm-button small light" onClick={() => selectTrackingRequest(request)}>Details</button></div>
+          </article>)}
+          {pendingAgreementRequests.map((request) => <article className="rm-action-card" key={`agreement-${request.request_id}`}>
+            <div className="rm-action-icon agreement"><CheckCircle2 size={19} /></div><div className="rm-action-content"><div className="rm-action-top"><strong>{request.product_name}</strong><StatusTag status="waiting_for_confirmation">Confirm details</StatusTag></div><p>{request.offering_store_name} ↔ {request.requesting_store_name} · Request #{request.request_id}</p><small>Next step: confirm the final quantity, price and collection arrangement.</small></div>
+            <div className="rm-action-buttons"><button type="button" className="mm-button small primary" onClick={() => startAgreement(request)}>Confirm details</button><button type="button" className="mm-button small light" onClick={() => selectTrackingRequest(request)}>Details</button></div>
+          </article>)}
+          {pendingCommunityDispatches.map((request) => <article className="rm-action-card" key={`community-dispatch-${request.transfer_id}`}>
+            <div className="rm-action-icon dispatch"><Package size={19} /></div><div className="rm-action-content"><div className="rm-action-top"><strong>{request.product_name}</strong><StatusTag status="preparing">Ready to dispatch</StatusTag></div><p>{request.offering_store_name} → {request.requesting_store_name} · {number(request.transfer_quantity || request.agreed_quantity)} {request.unit || "units"}</p><small>Next step: source store must mark the agreed stock as dispatched.</small></div>
+            <div className="rm-action-buttons"><button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal({ transfer_id: request.transfer_id }, "in_transit")}>Mark dispatched</button><button type="button" className="mm-button small light" onClick={() => selectTrackingRequest(request)}>Details</button></div>
+          </article>)}
+          {pendingCommunityReceipts.map((request) => <article className="rm-action-card" key={`community-receipt-${request.transfer_id}`}>
+            <div className="rm-action-icon receipt"><CheckCircle2 size={19} /></div><div className="rm-action-content"><div className="rm-action-top"><strong>{request.product_name}</strong><StatusTag status="in_transit">Awaiting receipt</StatusTag></div><p>{request.offering_store_name} → Your store · {number(request.transfer_quantity || request.agreed_quantity)} {request.unit || "units"}</p><small>Next step: check the delivered stock and confirm the quantity received.</small></div>
+            <div className="rm-action-buttons"><button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal({ transfer_id: request.transfer_id }, "received")}>Confirm receipt</button><button type="button" className="mm-button small light" onClick={() => selectTrackingRequest(request)}>Details</button></div>
+          </article>)}
+          {incomingTransfers.map((transfer) => <article className="rm-action-card" key={`direct-incoming-${transfer.transfer_id}`}>
+            <div className="rm-action-icon review"><ClipboardList size={19} /></div><div className="rm-action-content"><div className="rm-action-top"><strong>{transfer.product_name}</strong><StatusTag status="pending">Needs review</StatusTag></div><p>{transfer.from_store_name} → Your store · {number(transfer.transfer_quantity)} units · Transfer #{transfer.transfer_id}</p><small>Next step: accept or decline this transfer request.</small></div>
+            <div className="rm-action-buttons"><button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(transfer, "accepted")}>Accept</button><button type="button" className="mm-button small danger" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(transfer, "rejected")}>Decline</button></div>
+          </article>)}
+          {pendingDirectDispatches.map((transfer) => <article className="rm-action-card" key={`direct-dispatch-${transfer.transfer_id}`}>
+            <div className="rm-action-icon dispatch"><Package size={19} /></div><div className="rm-action-content"><div className="rm-action-top"><strong>{transfer.product_name}</strong><StatusTag status={transfer.status}>{transfer.status === "accepted" ? "Prepare transfer" : "Ready to dispatch"}</StatusTag></div><p>Your store → {transfer.to_store_name} · {number(transfer.transfer_quantity)} units · Transfer #{transfer.transfer_id}</p><small>Next step: prepare the stock, then mark it as dispatched.</small></div>
+            <div className="rm-action-buttons">{transfer.status === "accepted" ? <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(transfer, "preparing")}>Prepare</button> : <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(transfer, "in_transit")}>Mark dispatched</button>}<button type="button" className="mm-button small light" onClick={() => selectTrackingRequest(transfer)}>Details</button></div>
+          </article>)}
+          {pendingDirectReceipts.map((transfer) => <article className="rm-action-card" key={`direct-receipt-${transfer.transfer_id}`}>
+            <div className="rm-action-icon receipt"><CheckCircle2 size={19} /></div><div className="rm-action-content"><div className="rm-action-top"><strong>{transfer.product_name}</strong><StatusTag status="in_transit">Awaiting receipt</StatusTag></div><p>{transfer.from_store_name} → Your store · {number(transfer.transfer_quantity)} units · Transfer #{transfer.transfer_id}</p><small>Next step: confirm that the stock has arrived.</small></div>
+            <div className="rm-action-buttons"><button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(transfer, "received")}>Confirm receipt</button><button type="button" className="mm-button small light" onClick={() => selectTrackingRequest(transfer)}>Details</button></div>
+          </article>)}
+        </div>}
+      <section className="mm-panel rm-process-panel"><div className="mm-panel-heading"><div><h3>How redistribution works</h3><p>The same simple process is followed for every stock transfer.</p></div></div><ol className="rm-process-steps"><li><b>1</b><strong>Request stock</strong><span>Destination store asks for stock.</span></li><li><b>2</b><strong>Review request</strong><span>Source store accepts or declines.</span></li><li><b>3</b><strong>Agree details</strong><span>Both stores confirm the same terms.</span></li><li><b>4</b><strong>Dispatch</strong><span>Source store sends the stock.</span></li><li><b>5</b><strong>Confirm receipt</strong><span>Destination store checks delivery.</span></li><li><b>6</b><strong>Completed</strong><span>Transfer is saved in history.</span></li></ol></section>
+    </>}
+
+    {activeTab === "requests" && <section className="mm-panel">
+      <div className="mm-panel-heading"><div><h3>Requests</h3><p>Review requests received by your store and follow up on requests your store sent.</p></div><label className="mm-search"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search product or store" /></label></div>
+      <div className="rm-request-columns">
+        <div className="rm-request-column"><div className="rm-subheading"><div><h4>Incoming Requests</h4><p>Other stores are asking for your shared stock.</p></div><span>{visibleIncomingRequests.length + directIncomingRows.length}</span></div>
+          {loading ? <LoadingLine /> : visibleIncomingRequests.length || directIncomingRows.length ? <div className="rm-request-stack">
+            {visibleIncomingRequests.map((request) => <article className="mm-request-card" key={`incoming-${request.request_id}`}>
+              <div className="mm-request-card-heading"><div><strong>{request.product_name}</strong><span>From {request.requesting_store_name} · {request.requesting_store_city || "City unavailable"}</span></div><StatusTag status={communityRequestStatusLabel(request)} /></div>
+              <p>{number(request.quantity_requested)} {request.unit || "units"} requested · {request.transfer_type === "free" ? "Free" : `${currency(request.unit_price)} per unit`} · Request #{request.request_id}</p>
+              {request.message && <blockquote>{request.message}</blockquote>}
+              <div className="mm-row-actions"><button type="button" className="mm-button small light" onClick={() => selectTrackingRequest(request)}>View details</button>
+                {request.status === "pending" && <><button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => reviewCommunityRequest(request, "accepted")}>Accept</button><button type="button" className="mm-button small danger" disabled={Boolean(savingKey)} onClick={() => reviewCommunityRequest(request, "rejected")}>Decline</button></>}
+                {request.status === "accepted" && request.agreement_status !== "confirmed" && !request.source_confirmed && <button type="button" className="mm-button small primary" onClick={() => startAgreement(request)}>Confirm details</button>}
+                {request.transfer_id && <button type="button" className="mm-button small light" onClick={() => { setActiveTab("active"); selectTrackingRequest(request); }}>Track transfer</button>}
+              </div>
+            </article>)}
+            {directIncomingRows.map((transfer) => <article className="mm-request-card" key={`direct-in-${transfer.transfer_id}`}><div className="mm-request-card-heading"><div><strong>{transfer.product_name}</strong><span>From {transfer.from_store_name}</span></div><StatusTag status={transfer.status}>Needs review</StatusTag></div><p>Transfer #{transfer.transfer_id} · {number(transfer.transfer_quantity)} units</p><div className="mm-row-actions"><button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(transfer, "accepted")}>Accept</button><button type="button" className="mm-button small danger" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(transfer, "rejected")}>Decline</button></div></article>)}
+          </div> : <EmptyState title="No incoming requests" detail="Requests from other stores will appear here." />}
         </div>
-        <div className="mm-selected-request-map">
-          <div className="mm-panel-subsection"><div><h4>Stores and road route</h4><p>{selectedTrackingRequest.offering_store_name || "Source store"} → {selectedTrackingRequest.requesting_store_name || "Requesting store"}</p></div></div>
-          {selectedHasRouteCoordinates ? <>
-            <StoreMap
-              source={{ store_id: selectedTrackingRequest.offering_store_id, store_name: selectedTrackingRequest.offering_store_name, address: selectedTrackingRequest.offering_store_address, latitude: selectedTrackingRequest.offering_store_latitude, longitude: selectedTrackingRequest.offering_store_longitude }}
-              stores={[{ store_id: selectedTrackingRequest.requesting_store_id, store_name: selectedTrackingRequest.requesting_store_name, address: selectedTrackingRequest.requesting_store_address, latitude: selectedTrackingRequest.requesting_store_latitude, longitude: selectedTrackingRequest.requesting_store_longitude }]}
-              selectedStore={{ store_id: selectedTrackingRequest.requesting_store_id }}
-              routeGeometry={routeData?.geometry}
-              loading={routeLoading}
-              height={420}
-            />
-            {routeData && <p className="mm-selected-route-summary">Road distance: <strong>{routeData.distance_km} km</strong> · Estimated travel time: <strong>{number(routeData.duration_minutes)} min</strong></p>}
-            {routeError && <p className="mm-route-fallback" role="status">{routeError}</p>}
-          </> : <p className="mm-route-fallback" role="status">{routeError || "The map route is unavailable because one or both stores have no saved coordinates."}</p>}
-        </div>
-      </div>
-      <div className="mm-row-actions">
-        {selectedTrackingRequest.status === "pending" && String(selectedTrackingRequest.offering_store_id) === currentStoreId && <>
-          <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => reviewCommunityRequest(selectedTrackingRequest, "accepted")}>Accept request</button>
-          <button type="button" className="mm-button small danger" disabled={Boolean(savingKey)} onClick={() => reviewCommunityRequest(selectedTrackingRequest, "rejected")}>Decline request</button>
-        </>}
-        {selectedTrackingRequest.status === "accepted" && selectedTrackingRequest.agreement_status !== "confirmed" && <button type="button" className="mm-button small primary" onClick={() => startAgreement(selectedTrackingRequest)}>Confirm transfer</button>}
-        {selectedTrackingRequest.transfer_id && <button type="button" className="mm-button small light" onClick={() => setActiveTab("tracking")}>View transfer tracking</button>}
-      </div>
-    </section>}
-    {activeTab === "incoming" && <section className="mm-panel">
-      <div className="mm-panel-heading"><div><h3>Incoming Requests</h3><p>Requests for your listed stock, grouped by offer so you can compare stores and quantities.</p></div></div>
-      {incomingOfferGroups.length ? <div className="mm-incoming-groups">{incomingOfferGroups.map(({ offerId, requests }) => {
-        const offer = requests[0];
-        const acceptedQuantity = requests
-          .filter((request) => request.status === "accepted" && request.agreement_status !== "confirmed")
-          .reduce((total, request) => total + Number(request.agreed_quantity || request.quantity_requested || 0), 0);
-        const remaining = Math.max(0, Number(offer.quantity_available || 0) - Number(offer.reserved_quantity || 0) - acceptedQuantity);
-        return <article className="mm-incoming-group" key={offerId}>
-          <div className="mm-incoming-heading"><div><strong>{offer.product_name} · Batch {offer.batch_code || offer.batch_id}</strong><span>Expires {dateLabel(offer.expiry_date)} · {remaining} {offer.unit || "units"} currently available</span></div><StatusTag status={offer.transfer_type} /></div>
-          {requests.map((request) => <div className={`mm-request-card ${selectedRequestId === String(request.request_id) ? "selected" : ""}`} key={request.request_id}>
-            <div className="mm-request-card-heading"><div><strong>{request.requesting_store_name}</strong><span>{request.requesting_store_city || "City not provided"} · Request #{request.request_id}</span></div><StatusTag status={request.agreement_status === "proposed" ? "waiting_for_confirmation" : request.status} /></div>
-            <p>{number(request.quantity_requested)} {request.unit || "units"} requested · {offer.transfer_type === "free" ? "Free" : currency(request.unit_price)} per unit · Requested {request.created_at ? new Date(request.created_at).toLocaleString("en-IN") : "date unavailable"}</p>
-            {request.message && <blockquote>{request.message}</blockquote>}
-            {request.requesting_store_phone && <p>Contact: {request.requesting_store_phone}</p>}
-            <div className="mm-row-actions">
-              <button type="button" className="mm-button small light" onClick={() => selectTrackingRequest(request)}>View request details</button>
-              {request.status === "pending" && <>
-                <button type="button" className="mm-button small primary" disabled={Boolean(savingKey) || Number(request.quantity_requested) > remaining} onClick={() => reviewCommunityRequest(request, "accepted")}>{savingKey === `request-${request.request_id}` ? "Saving…" : "Accept request"}</button>
-                <button type="button" className="mm-button small danger" disabled={Boolean(savingKey)} onClick={() => reviewCommunityRequest(request, "rejected")}>Decline request</button>
-              </>}
-              {request.status === "accepted" && request.agreement_status !== "confirmed" && <button type="button" className="mm-button small primary" onClick={() => startAgreement(request)}>Confirm transfer</button>}
-              {request.transfer_id && <button type="button" className="mm-button small light" onClick={() => { setActiveTab("tracking"); selectTrackingRequest(request); }}>Track transfer</button>}
-            </div>
-          </div>)}
-        </article>;
-      })}</div> : <EmptyState title="No incoming requests" detail="Requests from other stores will be grouped here by the stock offer." />}
-      {incomingTransfers.length > 0 && <div className="mm-incoming-groups">
-        <div className="mm-panel-subsection"><div><h4>Other redistribution requests</h4><p>Requests recorded directly through the Redistribution module.</p></div></div>
-        {incomingTransfers.map((transfer) => <article className="mm-request-card" key={transfer.transfer_id}>
-          <div className="mm-request-card-heading"><div><strong>{transfer.product_name}</strong><span>{transfer.from_store_name} → {transfer.to_store_name}</span></div><StatusTag status={transfer.status} /></div>
-          <p>Transfer #{transfer.transfer_id} · {number(transfer.transfer_quantity)} units · Requested {dateLabel(transfer.created_at)}</p>
-          <div className="mm-row-actions">
-            <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(transfer, "accepted")}>Accept request</button>
-            <button type="button" className="mm-button small danger" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(transfer, "rejected")}>Decline request</button>
-          </div>
-        </article>)}
-      </div>}
-    </section>}
-    {activeTab === "accepted" && <section className="mm-panel">
-      <div className="mm-panel-heading"><div><h3>Accepted Requests</h3><p>Requests accepted by an owner and awaiting agreement or transfer actions.</p></div></div>
-      {acceptedCommunityRequests.length ? <div className="mm-request-list">{acceptedCommunityRequests.map((request) => <article className={`mm-request-card ${selectedRequestId === String(request.request_id) ? "selected" : ""}`} key={request.request_id}>
-        <div className="mm-request-card-heading"><div><strong>{request.product_name}</strong><span>{request.offering_store_name} → {request.requesting_store_name}</span></div><StatusTag status={request.agreement_status || request.status} /></div>
-        <p>Request #{request.request_id} · {request.agreed_quantity || request.quantity_requested} {request.unit || "units"} · {(request.transfer_agreed_unit_price ?? request.agreed_unit_price ?? request.unit_price) === 0 ? "Free" : `${currency(request.transfer_agreed_unit_price ?? request.agreed_unit_price ?? request.unit_price)} per unit`} · {request.agreed_fulfillment || request.transfer_agreed_fulfillment || request.fulfillment_option || "Fulfillment not set"} · Batch {request.batch_code || request.batch_id} · Expires {dateLabel(request.expiry_date)}</p>
-        {(request.source_confirmed_at || request.destination_confirmed_at) && <small>Owner confirmed: {request.source_confirmed_at ? new Date(request.source_confirmed_at).toLocaleString("en-IN") : "waiting"} · Requesting store confirmed: {request.destination_confirmed_at ? new Date(request.destination_confirmed_at).toLocaleString("en-IN") : "waiting"}</small>}
-        <div className="mm-row-actions">
-          <button type="button" className="mm-button small primary" onClick={() => { setActiveTab("messages"); openConversation(request); }}>Open messages</button>
-          {request.transfer_id && <button type="button" className="mm-button small light" onClick={() => { setActiveTab("tracking"); selectTrackingRequest(request); }}>View tracking</button>}
-        </div>
-      </article>)}</div> : <EmptyState title="No accepted requests" detail="Requests accepted by your store will appear here." />}
-      {transfers.filter((row) => !row.request_id && row.status === "accepted").map((transfer) => <article className="mm-request-card" key={transfer.transfer_id}>
-        <div className="mm-request-card-heading"><div><strong>{transfer.product_name}</strong><span>{transfer.from_store_name} → {transfer.to_store_name}</span></div><StatusTag status={transfer.status} /></div>
-        <p>Transfer #{transfer.transfer_id} · {number(transfer.transfer_quantity)} units</p>
-        <button type="button" className="mm-button small primary" onClick={() => { setActiveTab("tracking"); selectTrackingRequest(transfer); }}>View transfer</button>
-      </article>)}
-    </section>}
-    {activeTab === "messages" && <section className="mm-panel mm-redistribution-messages">
-      <div className="mm-panel-heading"><div><h3>Private transfer messages</h3><p>Only the source and destination stores on an accepted request can see its conversation.</p></div></div>
-      <div className="mm-message-layout">
-        <div className="mm-message-requests">{acceptedCommunityRequests.map((request) => <button type="button" key={request.request_id} className={selectedMessageRequest?.request_id === request.request_id ? "active" : ""} onClick={() => openConversation(request)}>
-          <strong>{request.product_name}</strong><span>{request.offering_store_name} → {request.requesting_store_name}</span><small>Request #{request.request_id} · {request.unread_message_count || 0} unread</small>
-        </button>)}</div>
-        <div className="mm-message-thread">
-          {selectedMessageRequest ? <>
-            <div className="mm-panel-subsection"><div><h4>{selectedMessageRequest.product_name}</h4><p>Batch {selectedMessageRequest.batch_code || selectedMessageRequest.batch_id} · {selectedMessageRequest.offering_store_name} → {selectedMessageRequest.requesting_store_name} · Expires {dateLabel(selectedMessageRequest.expiry_date)}</p></div></div>
-            <div className="mm-chat-log" role="log" aria-live="polite">
-              {messageLoading ? <span>Loading messages…</span> : conversation.length ? conversation.map((message) => <article key={message.message_id} className={String(message.sender_store_id) === String(stores[0]?.store_id) ? "own" : ""}>
-                <strong>{String(message.sender_store_id) === String(stores[0]?.store_id) ? "Your store" : "Other store"}</strong><p>{message.message_text}</p><small>{dateLabel(message.created_at)}</small>
-              </article>) : <span>No messages yet. Send a private message to coordinate the transfer.</span>}
-            </div>
-            <form className="mm-chat-compose" onSubmit={sendTransferMessage}>
-              <textarea rows="2" maxLength="2000" value={messageDraft} onChange={(event) => setMessageDraft(event.target.value)} placeholder="Write a message to the other store" aria-label="Write a private message" />
-              <button type="submit" className="mm-button primary" disabled={!messageDraft.trim() || Boolean(savingKey)}>{savingKey === `message-${selectedMessageRequest.request_id}` ? "Sending…" : "Send message"}</button>
-            </form>
-          </> : <EmptyState title="Choose an accepted request" detail="Select a request to open its private conversation." />}
+        <div className="rm-request-column"><div className="rm-subheading"><div><h4>Sent Requests</h4><p>Requests your store sent to other stores.</p></div><span>{visibleSentRequests.length + sentDirectRequests.length}</span></div>
+          {loading ? <LoadingLine /> : visibleSentRequests.length || sentDirectRequests.length ? <div className="rm-request-stack">
+            {visibleSentRequests.map((request) => <article className="mm-request-card" key={`sent-${request.request_id}`}><div className="mm-request-card-heading"><div><strong>{request.product_name}</strong><span>To {request.offering_store_name} · Request #{request.request_id}</span></div><StatusTag status={communityRequestStatusLabel(request)} /></div><p>{number(request.quantity_requested)} {request.unit || "units"} requested · Submitted {dateTimeLabel(request.created_at)}</p><div className="mm-row-actions"><button type="button" className="mm-button small light" onClick={() => selectTrackingRequest(request)}>View details</button>{request.status === "accepted" && request.agreement_status !== "confirmed" && !request.destination_confirmed && <button type="button" className="mm-button small primary" onClick={() => startAgreement(request)}>Confirm details</button>}{request.transfer_id && <button type="button" className="mm-button small light" onClick={() => { setActiveTab("active"); selectTrackingRequest(request); }}>Track transfer</button>}</div><small className="rm-next-line">{request.status === "pending" ? "Waiting for the source store to review your request." : request.agreement_status !== "confirmed" ? "Both stores must confirm the transfer details." : "Your request is being processed."}</small></article>)}
+            {sentDirectRequests.map((transfer) => <article className="mm-request-card" key={`direct-out-${transfer.transfer_id}`}><div className="mm-request-card-heading"><div><strong>{transfer.product_name}</strong><span>To {transfer.to_store_name} · Transfer #{transfer.transfer_id}</span></div><StatusTag status={transfer.status}>{transfer.status === "accepted" ? "Accepted" : "Waiting for review"}</StatusTag></div><p>{number(transfer.transfer_quantity)} units · Submitted {dateTimeLabel(transfer.created_at)}</p><small className="rm-next-line">Waiting for the destination store to review this request.</small></article>)}
+          </div> : <EmptyState title="No sent requests" detail="Requests submitted by your store will appear here." />}
         </div>
       </div>
     </section>}
-    {activeTab === "tracking" && <section className="mm-panel">
-      <div className="mm-panel-heading"><div><h3>Transfer tracking</h3><p>See the next required action for each store. Stock movement is recorded at dispatch and receipt.</p></div></div>
-      {activeCommunityTransfers.length || activeTransfers.length ? <div className="mm-request-list">{activeCommunityTransfers.map((request) => {
-        const source = String(stores[0]?.store_id) === String(request.offering_store_id);
-        const nextAction = source && ["accepted", "preparing"].includes(request.transfer_status)
-          ? <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal({ transfer_id: request.transfer_id }, "in_transit")}>Mark as dispatched</button>
-          : !source && request.transfer_status === "in_transit"
-            ? <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal({ transfer_id: request.transfer_id }, "received")}>Confirm received</button>
-            : <span className="mm-muted">Waiting for the other store</span>;
-        return <article className={`mm-request-card ${selectedRequestId === String(request.request_id) ? "selected" : ""}`} key={request.transfer_id}>
-          <div className="mm-request-card-heading"><div><strong>{request.product_name}</strong><span>{request.offering_store_name} → {request.requesting_store_name}</span></div><StatusTag status={request.transfer_status} /></div>
-          <p>Transfer #{request.transfer_id} · {request.transfer_quantity || request.agreed_quantity} {request.unit || "units"} · Batch {request.batch_code || request.batch_id}</p>
-          <ol className="mm-transfer-steps"><li className="complete">Request accepted</li><li className={request.agreement_status === "confirmed" ? "complete" : ""}>Both stores confirmed</li><li className={request.transfer_status === "in_transit" ? "complete" : ""}>Stock dispatched</li><li>Stock received</li></ol>
-          <div className="mm-row-actions">{nextAction}<button type="button" className="mm-button small light" onClick={() => selectTrackingRequest(request)}>View route</button></div>
-        </article>;
-      })}
-        {activeTransfers.map((transfer) => {
-          const source = String(currentStoreId) === String(transfer.from_store);
-          const action = source && transfer.status === "accepted"
-            ? <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(transfer, "preparing")}>Prepare transfer</button>
-            : source && transfer.status === "preparing"
-              ? <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(transfer, "in_transit")}>Mark as dispatched</button>
-              : !source && transfer.status === "in_transit"
-                ? <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(transfer, "received")}>Confirm received</button>
-                : <span className="mm-muted">Waiting for the other store</span>;
-          return <article className="mm-request-card" key={transfer.transfer_id}>
-            <div className="mm-request-card-heading"><div><strong>{transfer.product_name}</strong><span>{transfer.from_store_name} → {transfer.to_store_name}</span></div><StatusTag status={transfer.status} /></div>
-            <p>Transfer #{transfer.transfer_id} · {number(transfer.transfer_quantity)} units</p>
-            <ol className="mm-transfer-steps"><li className="complete">Request accepted</li><li className={["accepted", "preparing", "in_transit", "received", "completed"].includes(transfer.status) ? "complete" : ""}>Both stores confirmed</li><li className={["in_transit", "received", "completed"].includes(transfer.status) ? "complete" : ""}>Stock dispatched</li><li className={["received", "completed"].includes(transfer.status) ? "complete" : ""}>Stock received</li></ol>
-            <div className="mm-row-actions">{action}<button type="button" className="mm-button small light" onClick={() => selectTrackingRequest(transfer)}>View route</button></div>
+
+    {activeTab === "active" && <section className="mm-panel">
+      <div className="mm-panel-heading"><div><h3>Active Transfers</h3><p>Transfers accepted by both sides or currently moving between stores.</p></div><label className="mm-search"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search active transfers" /></label></div>
+      {loading ? <LoadingLine /> : activeCommunityTransfers.length || activeTransfers.length ? <div className="rm-transfer-stack">
+        {activeCommunityTransfers.filter((request) => !query || [request.product_name, request.offering_store_name, request.requesting_store_name].some((value) => String(value ?? "").toLowerCase().includes(query))).map((request) => {
+          const isSource = String(request.offering_store_id) === currentStoreId;
+          const termsDone = request.agreement_status === "confirmed";
+          const dispatchDone = Boolean(request.dispatched_at) || ["in_transit", "received", "completed"].includes(request.transfer_status);
+          const receiptDone = Boolean(request.received_at) || ["received", "completed"].includes(request.transfer_status);
+          return <article className="rm-transfer-card" key={`community-active-${request.transfer_id}`}>
+            <div className="rm-transfer-head"><div><span className="rm-eyebrow">TRANSFER #{request.transfer_id}</span><h4>{request.product_name}</h4><p>{request.offering_store_name} <span>→</span> {request.requesting_store_name}</p></div><StatusTag status={request.transfer_status}>{request.transfer_status === "in_transit" ? "Dispatched" : request.transfer_status === "preparing" ? "Preparing" : "Accepted"}</StatusTag></div>
+            <div className="rm-transfer-meta"><span><b>Quantity</b>{number(request.transfer_quantity || request.agreed_quantity || request.quantity_requested)} {request.unit || "units"}</span><span><b>Batch</b>{request.batch_code || request.batch_id || "—"}</span><span><b>Agreed amount</b>{currency(Number(request.transfer_quantity || request.agreed_quantity || 0) * Number(request.transfer_agreed_unit_price ?? request.agreed_unit_price ?? request.unit_price ?? 0))}</span></div>
+            <ol className="rm-progress" aria-label="Transfer progress"><li className="done"><span>1</span><b>Accepted</b></li><li className={termsDone ? "done" : "waiting"}><span>2</span><b>Terms confirmed</b></li><li className={dispatchDone ? "done" : "waiting"}><span>3</span><b>Dispatched</b></li><li className={receiptDone ? "done" : "waiting"}><span>4</span><b>Received</b></li></ol>
+            <div className="rm-next-action"><div><b>Next step</b><span>{!termsDone ? "Both stores must confirm the same transfer details." : !dispatchDone ? (isSource ? "Your store must dispatch the agreed stock." : "Waiting for the source store to dispatch.") : !receiptDone ? (isSource ? "Waiting for the destination store to confirm receipt." : "Your store must confirm the received stock.") : "Transfer completed."}</span></div><div className="mm-row-actions">
+              {!termsDone && !(isSource ? request.source_confirmed : request.destination_confirmed) && <button type="button" className="mm-button small primary" onClick={() => startAgreement(request)}>Confirm details</button>}
+              {termsDone && isSource && ["accepted", "preparing"].includes(request.transfer_status) && <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal({ transfer_id: request.transfer_id }, "in_transit")}>Mark dispatched</button>}
+              {termsDone && !isSource && request.transfer_status === "in_transit" && <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal({ transfer_id: request.transfer_id }, "received")}>Confirm receipt</button>}
+              <button type="button" className="mm-button small light" onClick={() => selectTrackingRequest(request)}>View details</button>
+            </div></div>
           </article>;
         })}
-      </div> : <EmptyState title="No active transfers" detail="Confirmed transfer records will appear here until receipt." />}
-      {selectedTrackingRequest && !selectedTrackingRequest.request_id && <div className="mm-request-route">
-        <div className="mm-panel-subsection"><div><h4>{selectedTrackingRequest.offering_store_name || selectedTrackingRequest.from_store_name} to {selectedTrackingRequest.requesting_store_name || selectedTrackingRequest.to_store_name}</h4><p>Road route and estimated travel time. No live vehicle tracking is shown.</p></div></div>
-        <StoreMap source={{ store_id: selectedTrackingRequest.offering_store_id || selectedTrackingRequest.from_store, store_name: selectedTrackingRequest.offering_store_name || selectedTrackingRequest.from_store_name, address: selectedTrackingRequest.offering_store_address || selectedTrackingRequest.from_store_address, latitude: selectedTrackingRequest.offering_store_latitude ?? selectedTrackingRequest.from_store_latitude, longitude: selectedTrackingRequest.offering_store_longitude ?? selectedTrackingRequest.from_store_longitude }} stores={[{ store_id: selectedTrackingRequest.requesting_store_id || selectedTrackingRequest.to_store, store_name: selectedTrackingRequest.requesting_store_name || selectedTrackingRequest.to_store_name, address: selectedTrackingRequest.requesting_store_address || selectedTrackingRequest.to_store_address, latitude: selectedTrackingRequest.requesting_store_latitude ?? selectedTrackingRequest.to_store_latitude, longitude: selectedTrackingRequest.requesting_store_longitude ?? selectedTrackingRequest.to_store_longitude }]} selectedStore={{ store_id: selectedTrackingRequest.requesting_store_id || selectedTrackingRequest.to_store }} routeGeometry={routeData?.geometry} height={300} />
-        {routeData ? <p className="mm-route-summary">Road distance: <strong>{routeData.distance_km} km</strong> · Estimated travel: <strong>{Math.round(routeData.duration_minutes)} min</strong></p> : <p className="mm-muted">{routeError || "Select a transfer to calculate the road route."}</p>}
-      </div>}
+        {activeTransfers.filter((transfer) => !query || [transfer.product_name, transfer.from_store_name, transfer.to_store_name].some((value) => String(value ?? "").toLowerCase().includes(query))).map((transfer) => {
+          const isSource = String(transfer.from_store) === currentStoreId;
+          const termsDone = ["accepted", "preparing", "in_transit", "received", "completed"].includes(transfer.status);
+          const dispatchDone = ["in_transit", "received", "completed"].includes(transfer.status);
+          const receiptDone = ["received", "completed"].includes(transfer.status);
+          return <article className="rm-transfer-card" key={`direct-active-${transfer.transfer_id}`}>
+            <div className="rm-transfer-head"><div><span className="rm-eyebrow">TRANSFER #{transfer.transfer_id}</span><h4>{transfer.product_name}</h4><p>{transfer.from_store_name} <span>→</span> {transfer.to_store_name}</p></div><StatusTag status={transfer.status}>{transfer.status === "in_transit" ? "Dispatched" : transfer.status === "preparing" ? "Preparing" : "Accepted"}</StatusTag></div>
+            <div className="rm-transfer-meta"><span><b>Quantity</b>{number(transfer.transfer_quantity)} units</span><span><b>Batch</b>{transfer.batch_code || transfer.batch_id || "—"}</span></div>
+            <ol className="rm-progress" aria-label="Transfer progress"><li className="done"><span>1</span><b>Accepted</b></li><li className="done"><span>2</span><b>Terms confirmed</b></li><li className={dispatchDone ? "done" : "waiting"}><span>3</span><b>Dispatched</b></li><li className={receiptDone ? "done" : "waiting"}><span>4</span><b>Received</b></li></ol>
+            <div className="rm-next-action"><div><b>Next step</b><span>{!dispatchDone ? (isSource ? "Prepare and dispatch the stock." : "Waiting for the source store to dispatch.") : !receiptDone ? (isSource ? "Waiting for the destination store to confirm receipt." : "Your store must confirm the received stock.") : "Transfer completed."}</span></div><div className="mm-row-actions">{isSource && transfer.status === "accepted" && <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(transfer, "preparing")}>Prepare</button>}{isSource && transfer.status === "preparing" && <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(transfer, "in_transit")}>Mark dispatched</button>}{!isSource && transfer.status === "in_transit" && <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(transfer, "received")}>Confirm receipt</button>}<button type="button" className="mm-button small light" onClick={() => selectTrackingRequest(transfer)}>View details</button></div></div>
+          </article>;
+        })}
+      </div> : <EmptyState title="No active transfers" detail="Accepted transfers will appear here until the destination store confirms receipt." />}
     </section>}
+
     {activeTab === "history" && <section className="mm-panel">
-      <div className="mm-panel-heading"><div><h3>Transfer history</h3><p>Completed, rejected and cancelled community requests.</p></div></div>
-      {communityHistory.length ? <DataTable rows={communityHistory} emptyTitle="No transfer history" columns={[
-        { key: "request_id", label: "Request" }, { key: "product_name", label: "Product" },
-        { key: "offering_store_name", label: "Source" }, { key: "requesting_store_name", label: "Destination" },
-        { key: "agreed_quantity", label: "Quantity", render: (row) => row.agreed_quantity || row.quantity_requested },
-        { key: "transfer_status", label: "Transfer status", render: (row) => <StatusTag status={row.transfer_status || row.status} /> },
-        { key: "created_at", label: "Created", render: (row) => dateLabel(row.created_at) },
-      ]} /> : <EmptyState title="No completed or cancelled requests" detail="Community transfer history will appear here." />}
-      {completedTransfers.map((transfer) => <article className="mm-request-card" key={transfer.transfer_id}>
-        <div className="mm-request-card-heading"><div><strong>{transfer.product_name}</strong><span>{transfer.from_store_name} → {transfer.to_store_name}</span></div><StatusTag status={transfer.status} /></div>
-        <p>Transfer #{transfer.transfer_id} · {number(transfer.transfer_quantity)} units · Received {dateLabel(transfer.received_at || transfer.created_at)}</p>
-      </article>)}
+      <div className="mm-panel-heading"><div><h3>Redistribution History</h3><p>Completed, rejected and cancelled requests remain available for reference.</p></div><label className="mm-search"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search history" /></label></div>
+      {loading ? <LoadingLine /> : <>
+        {communityHistory.filter((row) => !query || [row.product_name, row.offering_store_name, row.requesting_store_name, row.status, row.transfer_status].some((value) => String(value ?? "").toLowerCase().includes(query))).length ? <DataTable rows={communityHistory.filter((row) => !query || [row.product_name, row.offering_store_name, row.requesting_store_name, row.status, row.transfer_status].some((value) => String(value ?? "").toLowerCase().includes(query)))} emptyTitle="No community history" columns={[
+          { key: "request_id", label: "Request" }, { key: "product_name", label: "Product" }, { key: "offering_store_name", label: "From" }, { key: "requesting_store_name", label: "To" },
+          { key: "agreed_quantity", label: "Quantity", render: (row) => `${number(row.agreed_quantity || row.quantity_requested)} ${row.unit || "units"}` },
+          { key: "transfer_status", label: "Result", render: (row) => <StatusTag status={row.transfer_status || row.status}>{communityRequestStatusLabel(row)}</StatusTag> },
+          { key: "created_at", label: "Date", render: (row) => dateLabel(row.created_at) },
+          { key: "actions", label: "Details", render: (row) => <button type="button" className="mm-button small light" onClick={() => selectTrackingRequest(row)}>View</button> },
+        ]} /> : <EmptyState title="No community history" detail="Completed, rejected and cancelled community requests will appear here." />}
+        {[...completedTransfers, ...directHistory].filter((row) => !query || [row.product_name, row.from_store_name, row.to_store_name, row.status].some((value) => String(value ?? "").toLowerCase().includes(query))).map((transfer) => <article className="mm-request-card rm-history-card" key={`history-transfer-${transfer.transfer_id}`}><div className="mm-request-card-heading"><div><strong>{transfer.product_name}</strong><span>{transfer.from_store_name} → {transfer.to_store_name}</span></div><StatusTag status={transfer.status}>{transfer.status === "received" || transfer.status === "completed" ? "Completed" : transfer.status === "rejected" ? "Declined" : "Cancelled"}</StatusTag></div><p>Transfer #{transfer.transfer_id} · {number(transfer.transfer_quantity)} units · {dateLabel(transfer.received_at || transfer.created_at)}</p><button type="button" className="mm-button small light" onClick={() => selectTrackingRequest(transfer)}>View details</button></article>)}
+      </>}
     </section>}
+
+    {selectedTrackingRequest && <section className="mm-panel rm-detail-panel">
+      <div className="mm-panel-heading"><div><span className="rm-eyebrow">REQUEST / TRANSFER DETAILS</span><h3>{selectedTrackingRequest.product_name || "Stock transfer"}</h3><p>{selectedTrackingRequest.offering_store_name || selectedTrackingRequest.from_store_name || "Source store"} → {selectedTrackingRequest.requesting_store_name || selectedTrackingRequest.to_store_name || "Destination store"} · {selectedTrackingRequest.request_id ? `Request #${selectedTrackingRequest.request_id}` : `Transfer #${selectedTrackingRequest.transfer_id}`}</p></div><button type="button" className="mm-close" onClick={closeSelectedDetails} aria-label="Close details">×</button></div>
+      <div className="rm-detail-layout"><div className="rm-detail-main">
+        <div className="mm-agreement-summary">
+          <div><span>Product</span><strong>{selectedTrackingRequest.product_name || "Product"}{selectedTrackingRequest.category ? ` · ${selectedTrackingRequest.category}` : ""}</strong></div>
+          <div><span>Batch</span><strong>{selectedTrackingRequest.batch_code || selectedTrackingRequest.batch_id || "Not provided"}</strong></div>
+          <div><span>Quantity</span><strong>{number(selectedTrackingRequest.transfer_quantity ?? selectedTrackingRequest.agreed_quantity ?? selectedTrackingRequest.quantity_requested)} {selectedTrackingRequest.unit || "units"}</strong></div>
+          <div><span>Unit price</span><strong>{selectedTrackingRequest.transfer_type === "free" ? "Free" : currency(selectedUnitPrice)}</strong></div>
+          <div><span>Product cost</span><strong>{selectedTermsConfirmed ? currency(selectedProductCost) : "Awaiting agreement"}</strong></div>
+          <div><span>Expiry</span><strong>{dateLabel(selectedTrackingRequest.expiry_date)}</strong></div>
+          <div><span>Collection / delivery</span><strong>{selectedTrackingRequest.agreed_fulfillment || selectedTrackingRequest.transfer_agreed_fulfillment || selectedTrackingRequest.preferred_fulfillment || selectedTrackingRequest.fulfillment_option || "Not set"}</strong></div>
+          <div><span>Agreed dispatch</span><strong>{selectedDispatchDate ? `${dateLabel(selectedDispatchDate)} · ${String(selectedDispatchTime || "").slice(0, 5) || "Time not set"}` : "Not set"}</strong></div>
+        </div>
+        {selectedTrackingRequest.request_id && <div className="rm-confirmation-state"><span>Source store: <b>{selectedTrackingRequest.source_confirmed ? "Confirmed" : "Waiting"}</b></span><span>Requesting store: <b>{selectedTrackingRequest.destination_confirmed ? "Confirmed" : "Waiting"}</b></span></div>}
+        <ol className="rm-progress rm-detail-progress" aria-label="Transfer progress">
+          <li className={(selectedTrackingRequest.request_id ? ["accepted", "completed"].includes(selectedTrackingRequest.status) : ["accepted", "preparing", "in_transit", "received", "completed"].includes(selectedTrackingRequest.status)) ? "done" : "waiting"}><span>1</span><b>Accepted</b></li>
+          <li className={selectedTermsConfirmed || ["in_transit", "received", "completed"].includes(selectedTransferStatus) ? "done" : "waiting"}><span>2</span><b>Terms confirmed</b></li>
+          <li className={Boolean(selectedTrackingRequest.dispatched_at) || ["in_transit", "received", "completed"].includes(selectedTransferStatus) ? "done" : "waiting"}><span>3</span><b>Dispatched</b></li>
+          <li className={Boolean(selectedTrackingRequest.received_at) || ["received", "completed"].includes(selectedTransferStatus) ? "done" : "waiting"}><span>4</span><b>Received</b></li>
+        </ol>
+        {selectedTrackingRequest.message && <blockquote>{selectedTrackingRequest.message}</blockquote>}
+        <div className="mm-row-actions rm-detail-actions">
+          {selectedTrackingRequest.request_id && selectedTrackingRequest.status === "pending" && String(selectedTrackingRequest.offering_store_id) === currentStoreId && <><button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => reviewCommunityRequest(selectedTrackingRequest, "accepted")}>Accept request</button><button type="button" className="mm-button small danger" disabled={Boolean(savingKey)} onClick={() => reviewCommunityRequest(selectedTrackingRequest, "rejected")}>Decline</button></>}
+          {selectedTrackingRequest.request_id && selectedTrackingRequest.status === "accepted" && selectedTrackingRequest.agreement_status !== "confirmed" && !(String(selectedTrackingRequest.offering_store_id) === currentStoreId ? selectedTrackingRequest.source_confirmed : selectedTrackingRequest.destination_confirmed) && <button type="button" className="mm-button small primary" onClick={() => startAgreement(selectedTrackingRequest)}>Confirm transfer details</button>}
+          {selectedTrackingRequest.request_id && selectedTrackingRequest.transfer_id && selectedTrackingRequest.agreement_status === "confirmed" && String(selectedTrackingRequest.offering_store_id) === currentStoreId && ["accepted", "preparing"].includes(selectedTrackingRequest.transfer_status) && <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal({ transfer_id: selectedTrackingRequest.transfer_id }, "in_transit")}>Mark dispatched</button>}
+          {selectedTrackingRequest.request_id && selectedTrackingRequest.transfer_status === "in_transit" && String(selectedTrackingRequest.requesting_store_id) === currentStoreId && <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal({ transfer_id: selectedTrackingRequest.transfer_id }, "received")}>Confirm receipt</button>}
+          {!selectedTrackingRequest.request_id && ["requested", "pending"].includes(selectedTrackingRequest.status) && String(selectedTrackingRequest.to_store) === currentStoreId && <><button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(selectedTrackingRequest, "accepted")}>Accept</button><button type="button" className="mm-button small danger" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(selectedTrackingRequest, "rejected")}>Decline</button></>}
+          {!selectedTrackingRequest.request_id && String(selectedTrackingRequest.from_store) === currentStoreId && selectedTrackingRequest.status === "accepted" && <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(selectedTrackingRequest, "preparing")}>Prepare transfer</button>}
+          {!selectedTrackingRequest.request_id && String(selectedTrackingRequest.from_store) === currentStoreId && selectedTrackingRequest.status === "preparing" && <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(selectedTrackingRequest, "in_transit")}>Mark dispatched</button>}
+          {!selectedTrackingRequest.request_id && String(selectedTrackingRequest.to_store) === currentStoreId && selectedTrackingRequest.status === "in_transit" && <button type="button" className="mm-button small primary" disabled={Boolean(savingKey)} onClick={() => updateTransferStatusLocal(selectedTrackingRequest, "received")}>Confirm receipt</button>}
+          {selectedTrackingRequest.request_id && selectedTrackingRequest.status === "accepted" && <button type="button" className="mm-button small light" onClick={() => openConversation(selectedTrackingRequest)}>Open private messages</button>}
+        </div>
+      </div>
+      <div className="rm-detail-map"><div className="rm-subheading"><div><h4>Store route</h4><p>Road directions appear only when both stores have saved coordinates.</p></div></div>
+        {selectedHasRouteCoordinates ? <><StoreMap source={{ store_id: selectedTrackingRequest.offering_store_id || selectedTrackingRequest.from_store, store_name: selectedTrackingRequest.offering_store_name || selectedTrackingRequest.from_store_name, address: selectedTrackingRequest.offering_store_address || selectedTrackingRequest.from_store_address, latitude: selectedSourceLatitude, longitude: selectedSourceLongitude }} stores={[{ store_id: selectedTrackingRequest.requesting_store_id || selectedTrackingRequest.to_store, store_name: selectedTrackingRequest.requesting_store_name || selectedTrackingRequest.to_store_name, address: selectedTrackingRequest.requesting_store_address || selectedTrackingRequest.to_store_address, latitude: selectedDestinationLatitude, longitude: selectedDestinationLongitude }]} selectedStore={{ store_id: selectedTrackingRequest.requesting_store_id || selectedTrackingRequest.to_store }} routeGeometry={routeData?.geometry} loading={routeLoading} height={300} />{routeData && <p className="mm-route-summary">Road distance: <b>{routeData.distance_km} km</b> · Estimated travel: <b>{Math.round(routeData.duration_minutes)} min</b></p>}{routeError && <p className="mm-route-fallback" role="status">{routeError}</p>}</> : <p className="mm-route-fallback" role="status">{routeError || "Route unavailable because one or both stores have no saved coordinates."}</p>}
+      </div></div>
+    </section>}
+
+    {selectedMessageRequest && <section className="mm-panel mm-redistribution-messages rm-inline-messages">
+      <div className="mm-panel-heading"><div><h3>Private messages · {selectedMessageRequest.product_name}</h3><p>Visible only to the two stores participating in this request.</p></div><button type="button" className="mm-close" onClick={() => setSelectedMessageRequest(null)} aria-label="Close messages">×</button></div>
+      <div className="mm-chat-log" role="log" aria-live="polite">{messageLoading ? <span>Loading messages…</span> : conversation.length ? conversation.map((message) => <article key={message.message_id} className={String(message.sender_store_id) === String(stores[0]?.store_id) ? "own" : ""}><strong>{String(message.sender_store_id) === String(stores[0]?.store_id) ? "Your store" : "Other store"}</strong><p>{message.message_text}</p><small>{dateTimeLabel(message.created_at)}</small></article>) : <span>No messages yet. Send a private message to coordinate the transfer.</span>}</div>
+      <form className="mm-chat-compose" onSubmit={sendTransferMessage}><textarea rows="2" maxLength="2000" value={messageDraft} onChange={(event) => setMessageDraft(event.target.value)} placeholder="Write a private message" aria-label="Write a private message" /><button type="submit" className="mm-button primary" disabled={!messageDraft.trim() || Boolean(savingKey)}>{savingKey === `message-${selectedMessageRequest.request_id}` ? "Sending…" : "Send message"}</button></form>
+    </section>}
+
     {agreementRequest && agreementValues && <div className="mm-sharing-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAgreementRequest(null); }}>
       <form className="mm-sharing-dialog mm-sharing-dialog-compact mm-form-grid" onSubmit={submitAgreement} aria-label="Confirm transfer terms">
-        <div className="mm-modal-heading"><div><h2>Confirm proposed terms</h2><p>{agreementRequest.product_name} · {agreementRequest.offering_store_name} → {agreementRequest.requesting_store_name}</p></div><button type="button" className="mm-close" onClick={() => setAgreementRequest(null)} aria-label="Close">×</button></div>
-        <div className="mm-agreement-summary">
-          <div><span>Batch and expiry</span><strong>{agreementRequest.batch_code || agreementRequest.batch_id} · {dateLabel(agreementRequest.expiry_date)}</strong></div>
-          <div><span>Requested quantity</span><strong>{number(agreementRequest.quantity_requested)} {agreementRequest.unit || "units"}</strong></div>
-          <div><span>Other store's message</span><strong>{agreementRequest.message || "No message provided"}</strong></div>
-        </div>
+        <div className="mm-modal-heading"><div><h2>Agree on transfer details</h2><p>{agreementRequest.product_name} · {agreementRequest.offering_store_name} → {agreementRequest.requesting_store_name}</p></div><button type="button" className="mm-close" onClick={() => setAgreementRequest(null)} aria-label="Close">×</button></div>
+        <div className="mm-agreement-summary"><div><span>Batch and expiry</span><strong>{agreementRequest.batch_code || agreementRequest.batch_id} · {dateLabel(agreementRequest.expiry_date)}</strong></div><div><span>Requested quantity</span><strong>{number(agreementRequest.quantity_requested)} {agreementRequest.unit || "units"}</strong></div><div><span>Other store's message</span><strong>{agreementRequest.message || "No message provided"}</strong></div></div>
         <label>Final quantity<input type="number" min="1" max={agreementRequest.quantity_requested} required value={agreementValues.agreed_quantity} onChange={(event) => setAgreementValues((current) => ({ ...current, agreed_quantity: event.target.value }))} /></label>
         <label>Price per unit (₹)<input type="number" min="0" step="0.01" required readOnly={agreementRequest.transfer_type === "free"} value={agreementValues.agreed_unit_price} onChange={(event) => setAgreementValues((current) => ({ ...current, agreed_unit_price: event.target.value }))} /></label>
-        <label>Collection option<select required value={agreementValues.agreed_fulfillment} onChange={(event) => setAgreementValues((current) => ({ ...current, agreed_fulfillment: event.target.value }))}>
-          {agreementFulfillmentChoices.map((choice) => <option key={choice} value={choice}>{choice === "pickup" ? "Store pickup" : choice === "delivery" ? "Delivery" : "Either"}</option>)}
-        </select></label>
+        <label>Collection / delivery<select required value={agreementValues.agreed_fulfillment} onChange={(event) => setAgreementValues((current) => ({ ...current, agreed_fulfillment: event.target.value }))}>{agreementFulfillmentChoices.map((choice) => <option key={choice} value={choice}>{choice === "pickup" ? "Store pickup" : choice === "delivery" ? "Delivery" : "Either"}</option>)}</select></label>
         <label>Proposed dispatch date<input type="date" required value={agreementValues.agreed_dispatch_date} onChange={(event) => setAgreementValues((current) => ({ ...current, agreed_dispatch_date: event.target.value }))} /></label>
         <label>Proposed dispatch time<input type="time" required value={agreementValues.agreed_dispatch_time} onChange={(event) => setAgreementValues((current) => ({ ...current, agreed_dispatch_time: event.target.value }))} /></label>
         <label className="wide">Instructions (optional)<textarea rows="2" maxLength="1000" value={agreementValues.agreement_instructions} onChange={(event) => setAgreementValues((current) => ({ ...current, agreement_instructions: event.target.value }))} /></label>
-        <div className="mm-modal-actions"><button type="button" className="mm-button light" onClick={() => setAgreementRequest(null)}>Cancel</button><button type="submit" className="mm-button primary" disabled={Boolean(savingKey)}>{savingKey === `agreement-${agreementRequest.request_id}` ? "Confirming…" : "Confirm transfer"}</button></div>
+        <div className="rm-agreement-note">Both stores must confirm the same final terms. Stock is not deducted when you submit this agreement.</div>
+        <div className="mm-modal-actions"><button type="button" className="mm-button light" onClick={() => setAgreementRequest(null)}>Cancel</button><button type="submit" className="mm-button primary" disabled={Boolean(savingKey)}>{savingKey === `agreement-${agreementRequest.request_id}` ? "Confirming…" : "Confirm these details"}</button></div>
       </form>
     </div>}
   </div>;
